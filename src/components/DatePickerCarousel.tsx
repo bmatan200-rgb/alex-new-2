@@ -7,12 +7,16 @@ interface DatePickerCarouselProps {
   days: DayInfo[];
   selectedDate: string;
   onSelectDate: (date: string) => void;
+  firstAvailableSlot?: {date: string; time: string} | null;
+  onSelectFirstAvailable?: () => void;
 }
 
 export const DatePickerCarousel: React.FC<DatePickerCarouselProps> = ({
   days,
   selectedDate,
   onSelectDate,
+  firstAvailableSlot,
+  onSelectFirstAvailable,
 }) => {
   return (
     <div className="space-y-3.5">
@@ -36,6 +40,23 @@ export const DatePickerCarousel: React.FC<DatePickerCarouselProps> = ({
           <span>תאריכים זמינים</span>
         </div>
       </div>
+
+      {firstAvailableSlot && onSelectFirstAvailable && (
+        <button
+          type="button"
+          onClick={onSelectFirstAvailable}
+          className="w-full rounded-2xl border border-emerald-200 bg-gradient-to-l from-emerald-50 via-white to-purple-50 px-4 py-3 text-right shadow-sm transition hover:-translate-y-0.5 hover:border-emerald-300 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2"
+          aria-label={`בחירת התור הפנוי הקרוב ביותר: ${formatHebrewFullDate(firstAvailableSlot.date)} בשעה ${firstAvailableSlot.time}`}
+        >
+          <span className="flex items-center justify-between gap-3">
+            <span className="min-w-0">
+              <span className="block text-xs font-bold text-emerald-800">רוצים את התור הקרוב ביותר?</span>
+              <span className="mt-0.5 block truncate text-sm font-black text-slate-900">{formatHebrewFullDate(firstAvailableSlot.date)} · {firstAvailableSlot.time}</span>
+            </span>
+            <span className="shrink-0 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-black text-white shadow-sm">בחירה מהירה</span>
+          </span>
+        </button>
+      )}
 
       {/* Days Horizontal Carousel with Floating Cards */}
       <div className="flex gap-2.5 overflow-x-auto pb-2 pt-1 scrollbar-thin scrollbar-thumb-slate-300 scrollbar-track-transparent -mx-1 px-1">

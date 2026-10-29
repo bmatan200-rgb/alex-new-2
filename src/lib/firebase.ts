@@ -1,25 +1,6 @@
 import {readJson,HttpFailure,isAccessDenied} from '../utils/readRequest';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
-  initializeFirestore,
-  memoryLocalCache,
-  getFirestore,
-  collection,
-  doc,
-  addDoc,
-  setDoc,
-  updateDoc,
-  deleteDoc,
-  onSnapshot,
-  query,
-  where,
-  orderBy,
-  getDocs,
-  getDoc,
-  Firestore,
-  runTransaction,
-} from 'firebase/firestore';
-import {
   getAuth,
   signInWithEmailAndPassword,
   signOut,
@@ -38,34 +19,8 @@ export const auth = getAuth(app);
 export { signInWithEmailAndPassword, signOut, onAuthStateChanged };
 export type { FirebaseUser };
 
-// Initialize Firestore with clean memory cache and ignoreUndefinedProperties to prevent crashes
-let firestoreInstance: Firestore;
-try {
-  firestoreInstance = initializeFirestore(
-    app,
-    {
-      localCache: memoryLocalCache(),
-      ignoreUndefinedProperties: true,
-    },
-    firebaseConfig.firestoreDatabaseId || undefined
-  );
-} catch {
-  firestoreInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId || undefined);
-}
-export const db: Firestore = firestoreInstance;
-
-// Helper functions for Multi-Tenant paths
-export function getTenantAppointmentsCol(tenantId = 'alex_beauty') {
-  return collection(db, 'tenants', tenantId, 'appointments');
-}
-
-export function getTenantAppointmentDocRef(tenantId = 'alex_beauty', docId: string) {
-  return doc(db, 'tenants', tenantId, 'appointments', docId);
-}
-
-export function getTenantSettingsDocRef(tenantId = 'alex_beauty', docId = 'config') {
-  return doc(db, 'tenants', tenantId, 'settings', docId);
-}
+// Firestore data is accessed only by the server. The browser uses Firebase Auth
+// for identity and the authenticated API for all tenant data.
 
 /**
  * Real-time listener for appointments (Multi-Tenant aware)
@@ -171,22 +126,9 @@ export function subscribeServices(
   onUpdate: (services: Service[]) => void,
   tenantId = 'alex_beauty'
 ): () => void {
-  try {
-    const tenantConfigRef = getTenantSettingsDocRef(tenantId, 'config');
-    const unsubscribe = onSnapshot(tenantConfigRef, (snapshot) => {
-      if (snapshot.exists()) {
-        const data = snapshot.data();
-        if (Array.isArray(data.services)) {
-          onUpdate(data.services);
-          return;
-        }
-      }
-    });
-    return unsubscribe;
-  } catch (err) {
-    console.warn('Failed to set up services Firestore listener:', err);
-    return () => {};
-  }
+  return subscribeTenantConfig(tenantId, config => {
+    if (Array.isArray(config?.services)) onUpdate(config.services);
+  });
 }
 
 /**
@@ -203,29 +145,44 @@ export function subscribeScheduleSettings(
   onUpdate: (settings: import('../types').ScheduleSettings) => void,
   tenantId = 'alex_beauty'
 ): () => void {
-  try {
-    const tenantConfigRef = getTenantSettingsDocRef(tenantId, 'config');
-    const unsubscribe = onSnapshot(tenantConfigRef, (snapshot) => {
-      if (snapshot.exists()) {
-        const data = snapshot.data();
-        const schedule = data.scheduleSettings || data;
-        if (schedule && typeof schedule.businessOpen === "string" && typeof schedule.businessClose === "string") {
-          onUpdate({
-            businessOpen: schedule.businessOpen,
-            businessClose: schedule.businessClose,
-            fridayOpen: schedule.fridayOpen ?? '',
-            fridayClose: schedule.fridayClose ?? '',
-            durationMinutes: Number(schedule.durationMinutes) || 90,
-          });
-          return;
-        }
-      }
-    });
-    return unsubscribe;
-  } catch (err) {
-    console.warn('Failed to set up schedule Firestore listener:', err);
-    return () => {};
-  }
+  return subscribeTenantConfig(tenantId, config => {
+    const schedule = config?.scheduleSettings;
+    if (schedule && typeof schedule.businessOpen === 'string' && typeof schedule.businessClose === 'string') {
+      onUpdate({
+        businessOpen: schedule.businessOpen,
+        businessClose: schedule.businessClose,
+        fridayOpen: schedule.fridayOpen ?? '',
+        fridayClose: schedule.fridayClose ?? '',
+        durationMinutes: Number(schedule.durationMinutes) || 90,
+      });
+    }
+  });
+}
+
+function subscribeTenantConfig(tenantId: string, onUpdate: (config: any) => void): () => void {
+  let active = true;
+  let running = false;
+  const load = async () => {
+    if (!active || running) return;
+    running = true;
+    try {
+      const data = await tenantApi('/api/tenant/current', undefined, tenantId, {auth: 'none'});
+      if (active) onUpdate(data.config || {});
+    } catch (err) {
+      console.warn('[Tenant Config] Refresh failed:', err);
+    } finally { running = false; }
+  };
+  void load();
+  const timer = setInterval(() => { void load(); }, 120000);
+  const onFocus = () => { void load(); };
+  if (typeof window !== 'undefined') window.addEventListener('focus', onFocus);
+  if (typeof window !== 'undefined') window.addEventListener('appointments-changed', onFocus);
+  return () => {
+    active = false;
+    clearInterval(timer);
+    if (typeof window !== 'undefined') window.removeEventListener('focus', onFocus);
+    if (typeof window !== 'undefined') window.removeEventListener('appointments-changed', onFocus);
+  };
 }
 
 /**
@@ -370,13 +327,6 @@ export function getCurrentTenantId(): string {
   } catch { return 'alex_beauty'; }
 }
 
-export function getTenantCustomersCol(tenantId = getCurrentTenantId()) {
-  return collection(db, 'tenants', tenantId, 'customers');
-}
-export function getTenantCustomerDocRef(tenantId: string, customerId: string) {
-  return doc(db, 'tenants', tenantId, 'customers', customerId);
-}
-
 /**
  * שמירה או עדכון של לקוח ב-Firestore ובשרת.
  * מתבצע בעת הרשמה/כניסת לקוח או קביעת תור חדש.
@@ -423,28 +373,6 @@ export async function fetchAdminCustomers(sessionToken?: string, tenantId = getC
     console.warn('[Admin Customers] Fetch error:', err);
   }
 
-  // גיבוי ישיר מ-Firestore במידה והמנהלת מחוברת ב-Firebase Auth
-  try {
-    if (auth.currentUser) {
-      const snap = await getDocs(getTenantCustomersCol(tenantId));
-      const list: Customer[] = [];
-      snap.forEach((d) => {
-        const item = d.data();
-        list.push({
-          id: d.id,
-          full_name: item.full_name || 'לקוח/ה',
-          phone: item.phone || '',
-          created_at: item.created_at || new Date().toISOString(),
-          last_login_at: item.last_login_at || item.created_at || new Date().toISOString(),
-          notes: item.notes || '',
-        });
-      });
-      return list;
-    }
-  } catch (directSnapErr) {
-    console.warn('[Admin Customers] Direct Firestore query error:', directSnapErr);
-  }
-
   return [];
 }
 
@@ -456,33 +384,23 @@ export function subscribeCustomers(
   onError?: (error: Error) => void,
   tenantId = getCurrentTenantId()
 ): () => void {
-  try {
-    const q = query(getTenantCustomersCol(tenantId), orderBy('last_login_at', 'desc'));
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const customers: Customer[] = [];
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data();
-          customers.push({
-            id: docSnap.id,
-            full_name: data.full_name || 'לקוח/ה',
-            phone: data.phone || '',
-            created_at: data.created_at || new Date().toISOString(),
-            last_login_at: data.last_login_at || data.created_at || new Date().toISOString(),
-            notes: data.notes || '',
-          });
-        });
-        onUpdate(customers);
-      },
-      (error) => {
-        if (onError) onError(error);
-      }
-    );
-  } catch (err: any) {
-    if (onError) onError(err);
-    return () => {};
-  }
+  let active = true;
+  let running = false;
+  const load = async () => {
+    if (!active || running) return;
+    running = true;
+    try { const rows = await fetchAdminCustomers(undefined, tenantId); if (active) onUpdate(rows); }
+    catch (err: any) { if (active) onError?.(err); }
+    finally { running = false; }
+  };
+  void load();
+  const timer = setInterval(() => { void load(); }, 30000);
+  const onFocus = () => { void load(); };
+  if (typeof window !== 'undefined') window.addEventListener('focus', onFocus);
+  return () => {
+    active = false; clearInterval(timer);
+    if (typeof window !== 'undefined') window.removeEventListener('focus', onFocus);
+  };
 }
 
 /**
@@ -495,12 +413,6 @@ export async function deleteCustomer(customerId: string, tenantId = getCurrentTe
     token = await auth.currentUser.getIdToken();
   } else if (session?.isAdmin) {
     token = localStorage.getItem('alex_admin_session_token') || '';
-  }
-
-  try {
-    await deleteDoc(getTenantCustomerDocRef(tenantId, customerId));
-  } catch {
-    // Non-blocking, will try server
   }
 
   try {

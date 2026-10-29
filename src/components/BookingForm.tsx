@@ -26,6 +26,7 @@ import {
   formatILS,
   formatHebrewFullDate,
   formatDurationMinutes,
+  findEarliestAvailableSlot,
   generateGoogleCalendarUrl,
   generateIcsFile,
 } from '../utils/dateUtils';
@@ -117,6 +118,23 @@ export const BookingForm: React.FC<BookingFormProps> = ({
       slotInterval: currentService.duration_minutes,
     });
   }, [selectedDate, currentService, appointments, scheduleSettings]);
+
+  const firstAvailableSlot = useMemo(() => findEarliestAvailableSlot({
+    days,
+    durationMinutes: currentService.duration_minutes,
+    existingAppointments: appointments,
+    businessOpen: scheduleSettings.businessOpen,
+    businessClose: scheduleSettings.businessClose,
+    fridayOpen: scheduleSettings.fridayOpen,
+    fridayClose: scheduleSettings.fridayClose,
+  }), [days, currentService.duration_minutes, appointments, scheduleSettings]);
+
+  const handleSelectFirstAvailable = () => {
+    if (!firstAvailableSlot) return;
+    setSelectedDate(firstAvailableSlot.date);
+    setSelectedSlot(firstAvailableSlot.time);
+    setFormError(null);
+  };
 
   const handleSelectService = (serviceId: number) => {
     setSelectedServiceId(serviceId);
@@ -524,6 +542,8 @@ export const BookingForm: React.FC<BookingFormProps> = ({
         days={days}
         selectedDate={selectedDate}
         onSelectDate={handleSelectDate}
+        firstAvailableSlot={firstAvailableSlot}
+        onSelectFirstAvailable={handleSelectFirstAvailable}
       />
 
       {/* Step 3: Slots */}

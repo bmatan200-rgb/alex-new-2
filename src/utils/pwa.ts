@@ -27,11 +27,14 @@ export function pwaMetadata(role: PwaRole, tenantId: string, tenantName: string,
   };
 }
 
-export function buildPwaManifest(role: PwaRole, tenantId: string, tenantName: string, adminIcon?: string | null, appShortName = '') {
+export function buildPwaManifest(role: PwaRole, tenantId: string, tenantName: string, adminIcon?: string | null, appShortNameOrCleanAddress: string | boolean = '', cleanAddress = false) {
+  // Accept the earlier boolean form while retaining the current appShortName argument.
+  const appShortName = typeof appShortNameOrCleanAddress === 'string' ? appShortNameOrCleanAddress : '';
+  if (typeof appShortNameOrCleanAddress === 'boolean') cleanAddress = appShortNameOrCleanAddress;
   const iconName=appShortName.trim()||tenantName;
-  const customerUrl = `/?tenant=${encodeURIComponent(tenantId)}`;
+  const customerUrl = cleanAddress ? '/' : `/?tenant=${encodeURIComponent(tenantId)}`;
   const startUrl = role === 'super-admin' ? '/super-admin'
-    : role === 'admin' ? `/admin?tenant=${encodeURIComponent(tenantId)}` : customerUrl;
+    : role === 'admin' ? (cleanAddress ? '/admin' : `/admin?tenant=${encodeURIComponent(tenantId)}`) : customerUrl;
   const name = role === 'super-admin' ? 'סופר אדמין'
     : role === 'admin' ? `${tenantName} | ניהול העסק` : `${tenantName} | קביעת תורים`;
   const iconPrefix = role === 'super-admin' ? '/pwa-super-admin' : role === 'admin' ? '/pwa-admin' : '/pwa';

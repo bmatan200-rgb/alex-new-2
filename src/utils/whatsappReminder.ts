@@ -1,4 +1,4 @@
-import { auth, db, getCurrentTenantId, tenantApi } from '../lib/firebase';
+import { auth, getCurrentTenantId, tenantApi } from '../lib/firebase';
 import { Appointment, WhatsAppReminderSettings } from '../types';
 import { getCurrentSalonInfo, getStoredAdminSession } from './storage';
 import { toIsraeliDateString, toISODateString } from './dateUtils';

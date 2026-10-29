@@ -46,8 +46,7 @@ import {
   LogOut,
   UserCircle2,
 } from 'lucide-react';
-import { doc, deleteDoc } from 'firebase/firestore';
-import { db, auth, signOut } from '../lib/firebase';
+import { auth, signOut } from '../lib/firebase';
 import { clearAdminSession } from '../utils/storage';
 import { Appointment, Service, TenantInfo, ScheduleSettings } from '../types';
 import { formatILS } from '../utils/dateUtils';

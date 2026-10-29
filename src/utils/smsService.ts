@@ -1,4 +1,4 @@
-import { auth, db, getCurrentTenantId, tenantApi } from '../lib/firebase';
+import { auth, getCurrentTenantId, tenantApi } from '../lib/firebase';
 import { getCurrentSalonInfo, getStoredAdminSession } from './storage';
 
 export interface SmsReminderSettings {

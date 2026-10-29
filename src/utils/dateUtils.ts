@@ -176,6 +176,41 @@ export function calculateAvailableSlots({
   return slots;
 }
 
+export function findEarliestAvailableSlot({
+  days,
+  durationMinutes,
+  existingAppointments,
+  businessOpen = BUSINESS_OPEN,
+  businessClose = BUSINESS_CLOSE,
+  fridayOpen = FRIDAY_OPEN,
+  fridayClose = FRIDAY_CLOSE,
+}: {
+  days: DayInfo[];
+  durationMinutes: number;
+  existingAppointments: Appointment[];
+  businessOpen?: string;
+  businessClose?: string;
+  fridayOpen?: string;
+  fridayClose?: string;
+}): { date: string; time: string } | null {
+  for (const day of days) {
+    if (day.isClosed) continue;
+    const dayAppointments = existingAppointments.filter(a => a.appointment_date === day.iso);
+    const [time] = calculateAvailableSlots({
+      durationMinutes,
+      existingAppointments: dayAppointments,
+      dateString: day.iso,
+      businessOpen,
+      businessClose,
+      fridayOpen,
+      fridayClose,
+      slotInterval: durationMinutes,
+    });
+    if (time) return {date: day.iso, time};
+  }
+  return null;
+}
+
 // Returns all standard slot start times for a given day according to business hours & duration intervals
 export function getAllStandardSlots(
   dateString: string,

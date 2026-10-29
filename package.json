@@ -1,20 +1,17 @@
 {
   "name": "alex-multi-tenant",
-  "private": true,
   "version": "56.0.0",
+  "private": true,
   "type": "module",
+  "engines": { "node": ">=22" },
   "scripts": {
-    "dev": "node --import tsx server.ts",
-    "build": "npm run verify:source && vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs && node scripts/verify-dist.mjs",
+    "dev": "tsx server.ts",
     "start": "node dist/server.cjs",
-    "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "build": "vite build --emptyOutDir false && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs && node scripts/verify-dist.mjs",
     "lint": "tsc --noEmit",
-    "test": "node --import tsx --test tests/core.test.ts tests/calendar-blocks.test.ts tests/account-security.test.ts tests/pwa.test.ts tests/session-isolation.test.ts tests/business-admin-icons.test.ts tests/reminder-scheduler.test.ts tests/sms-delivery-policy.test.ts tests/sms-provider.test.ts tests/sms-delivery-tracker.test.ts tests/appointment-routes.test.ts tests/activity-export.test.mjs tests/report-files.test.ts tests/business-export.test.ts tests/read-request.test.ts",
+    "test": "node --import tsx --test tests/account-security.test.ts tests/appointment-routes.test.ts tests/business-admin-icons.test.ts tests/business-export.test.ts tests/calendar-blocks.test.ts tests/core.test.ts tests/firestore-client-access.test.ts tests/platform-domains.test.ts tests/pwa.test.ts tests/read-request.test.ts tests/reminder-scheduler.test.ts tests/report-files.test.ts tests/session-isolation.test.ts tests/sms-delivery-policy.test.ts tests/sms-delivery-tracker.test.ts tests/sms-provider.test.ts tests/activity-export.test.mjs",
     "test:integration": "firebase emulators:exec --project gen-lang-client-0382531831 --only auth,firestore \"node --import tsx --test tests/integration.test.ts\"",
-    "verify:source": "node scripts/verify-v27.mjs",
-    "test:smoke": "node scripts/smoke-dist.mjs",
-    "test:reports": "node --import tsx --test tests/activity-export.test.mjs tests/report-files.test.ts"
+    "verify:dist": "node scripts/verify-dist.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.1.14",
@@ -44,14 +41,5 @@
     "tsx": "^4.21.0",
     "typescript": "~5.8.2",
     "vite": "^6.2.3"
-  },
-  "engines": {
-    "node": ">=22"
-  },
-  "overrides": {
-    "@grpc/grpc-js": "1.14.5",
-    "gaxios": {
-      "uuid": "11.1.1"
-    }
   }
 }

@@ -1,6 +1,11 @@
+import { isPlatformHost, isPlatformRoot } from './platformHost';
+
 export function bookingLink(origin: string, tenantId: string): string {
   const url = new URL('/', origin);
-  url.searchParams.set('tenant', tenantId);
+  const host = url.hostname.toLowerCase();
+  const needsTenant = !isPlatformHost(host) || isPlatformRoot(host);
+  if (needsTenant) url.searchParams.set('tenant', tenantId);
+  else url.searchParams.delete('tenant');
   return url.toString();
 }
 

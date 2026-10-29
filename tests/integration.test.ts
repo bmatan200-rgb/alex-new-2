@@ -97,6 +97,16 @@ test('tenant-configured Friday hours are used for public and admin slot calculat
   assert.deepEqual(adminSlots.map(x=>x.time),['10:00','11:00','12:00']);
 });
 test('named database is explicitly selected',()=>{assert.equal(db.databaseId,'ai-studio-alex-0ace37ff-f441-4c64-bdb6-3ba856e2147c');});
+test('public tenant bootstrap returns only customer-facing tenant and booking data',async()=>{
+  await db.doc('tenants/alex_beauty').set({ownerAuthEmail:'private-owner@example.com',billingCustomerId:'cus_secret',totalRevenue:98765},{merge:true});
+  await db.doc('tenants/alex_beauty/settings/config').set({services:[{id:1,name:'nails',price:150,duration_minutes:60,internalCost:20}],scheduleSettings:{businessOpen:'08:00',businessClose:'22:00',fridayOpen:'08:00',fridayClose:'22:00',durationMinutes:60},telnyxApiKey:'do-not-return'},{merge:true});
+  const result=await api('/api/tenant/current',undefined,undefined,'alex_beauty');
+  assert.equal(result.status,200);
+  assert.equal(result.tenant.ownerAuthUid,undefined);assert.equal(result.tenant.ownerAuthEmail,undefined);
+  assert.equal(result.tenant.billingCustomerId,undefined);assert.equal(result.tenant.totalRevenue,undefined);
+  assert.deepEqual(result.config.services,[{id:1,name:'nails',price:150,duration_minutes:60}]);
+  assert.equal(result.config.telnyxApiKey,undefined);
+});
 test('anonymous/ordinary Firebase users cannot administer or run scheduler',async()=>{assert.equal((await api('/api/tenants')).status,403);assert.equal((await api('/api/admin/customers',undefined,userToken)).status,403);assert.equal((await api('/api/sms/check-due')).status,403);});
 test('tenant role cannot cross tenant boundary via query/header/body',async()=>{assert.notEqual((await api('/api/admin/customers',undefined,ownerToken,'other')).status,200);assert.equal((await api('/api/admin/customers?tenant=other',undefined,ownerToken)).status,400);assert.equal((await api('/api/admin/settings/services',{tenantId:'other',services:[]},ownerToken)).status,400);assert.equal((await api('/api/admin/migrate-legacy-alex',{},ownerToken)).status,403);});
 test('canonical super admin works even when Firebase emailVerified is false; every other account stays scoped',async()=>{
@@ -108,7 +118,7 @@ test('canonical super admin works even when Firebase emailVerified is false; eve
   const unrelated=await account('unrelated','unrelated@example.com',{role:'super_admin'},true);
   assert.equal((await api('/api/tenants',undefined,unrelated)).status,403);
 });
-test('Firestore rules deny public PII, writes, lock edits and provider secrets',async()=>{
+test('Firestore rules deny all direct browser data access; server APIs own tenant authorization',async()=>{
   const anon=rules.unauthenticatedContext().firestore();
   const owner=rules.authenticatedContext('owner',{role:'business_admin',tenantId:'alex_beauty'}).firestore();
   const other=rules.authenticatedContext('other-owner',{role:'business_admin',tenantId:'other'}).firestore();
@@ -117,9 +127,9 @@ test('Firestore rules deny public PII, writes, lock edits and provider secrets',
   await assertFails(getDoc(doc(anon,'tenants/alex_beauty/appointments/a')));
   await assertFails(getDoc(doc(other,'tenants/alex_beauty/appointments/a')));
   await assertFails(getDoc(doc(staleSuper,'tenants/alex_beauty/appointments/a')));
-  await assertSucceeds(getDoc(doc(canonicalSuper,'tenants/alex_beauty/appointments/a')));
-  await assertSucceeds(getDoc(doc(owner,'tenants/alex_beauty/appointments/a')));
-  await assertSucceeds(getDoc(doc(anon,'tenants/alex_beauty/settings/config')));
+  await assertFails(getDoc(doc(canonicalSuper,'tenants/alex_beauty/appointments/a')));
+  await assertFails(getDoc(doc(owner,'tenants/alex_beauty/appointments/a')));
+  await assertFails(getDoc(doc(anon,'tenants/alex_beauty/settings/config')));
   await assertFails(getDoc(doc(anon,'tenants/alex_beauty/settings/sms_reminders')));
   await assertFails(getDoc(doc(owner,'tenants/alex_beauty/private_settings/sms_provider')));
   await assertFails(getDoc(doc(canonicalSuper,'tenantAdminIcons/flower_purple')));
@@ -132,7 +142,7 @@ test('Firestore binding conflicts and disabled owners reject stale claims withou
   for(const binding of [{disabled:true},{disabled:false,tenantId:'other'},{disabled:false,role:'customer'}]) {
     await rules.withSecurityRulesDisabled(async(c:any)=>{await setDoc(doc(c.firestore(),'adminUsers/owner'),binding);});
     await assertFails(getDoc(doc(owner,'tenants/alex_beauty/appointments/a')));
-    await assertSucceeds(getDoc(doc(superDb,'tenants/alex_beauty/appointments/a')));
+    await assertFails(getDoc(doc(superDb,'tenants/alex_beauty/appointments/a')));
   }
   await rules.withSecurityRulesDisabled(async(c:any)=>{await setDoc(doc(c.firestore(),'adminUsers/owner'),{disabled:false});});
 });

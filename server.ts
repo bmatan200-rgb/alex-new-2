@@ -1,6 +1,7 @@
 import { activityCsv } from './src/utils/activityCsv';
 import { activityRange } from './server/activityRange';
 import { createBusinessTreeExporter } from './server/businessExport';
+import { isPlatformHost, isPlatformRoot } from './server/platformDomains';
 import sharp from 'sharp';
 import { normalizeAppointment, cancellationPatch, validateBookingDetails, scheduleSnapshot } from './server/appointmentAudit';
 import { DeliveryTracker, DELIVERY_JOBS } from './server/sms/deliveryTracker';
@@ -255,15 +256,18 @@ app.get('/manifest.json', async (req, res) => {
   let tenantName = 'הזמנת תורים לעסק';
   let adminIcon = '';
   let appShortName='';
+  let cleanTenantAddress=false;
   try {
     const tenant = await activeTenant(tenantId);
     if (typeof tenant?.name === 'string' && tenant.name.trim()) tenantName = tenant.name.trim();
-    adminIcon = await ensureTenantAdminIcon(tenantId);
+    adminIcon = isBusinessAdminIconId(tenant?.adminIcon) ? tenant.adminIcon : '';
     appShortName=String(tenant?.appShortName||'');
+    const host=req.hostname.toLowerCase();
+    cleanTenantAddress=(isPlatformHost(host)&&!isPlatformRoot(host)) || Boolean(tenant?.customDomain && String(tenant.customDomain).toLowerCase()===host);
   } catch {
     // Keep the manifest available when tenant data is temporarily unavailable.
   }
-  res.json(buildPwaManifest(role, tenantId, tenantName, adminIcon, appShortName));
+  res.json(buildPwaManifest(role, tenantId, tenantName, adminIcon, appShortName, cleanTenantAddress));
 });
 app.get('/tenant-admin-icons/:iconId.svg', (req, res) => {
   const businessName = typeof req.query.name === 'string' ? req.query.name : '';
@@ -1540,7 +1544,7 @@ async function sendRemindersForDate(targetDate: string, reminderType: 'today' | 
       if (claim?.decision === 'attention') { attention = true; return; }
       const claimed = options.scheduled ? claim?.decision === 'claim' : await tryClaimReminderLock(lockKey, tenantId, legacyKeys);
       if (!claimed) {
-        console.log(`[SMS Scheduler] ⏭️ דילוג (נשלח כבר בעבר): ${firstAppt.customer_name} (${firstAppt.customer_phone})`);
+        console.log(`[SMS Scheduler] ⏭️ דילוג על תזכורת שכבר נשלחה: tenant=${tenantId} date=${targetDate} type=${reminderType}`);
         return;
       }
 
@@ -2111,9 +2115,34 @@ app.get('/api/tenant/current', async(req,res,next)=>{
     const tenantId=req.tenantId!;
     const profile=await activeTenant(tenantId);
     const config=await getDoc(getTenantSettingsDoc(tenantId));
-    const adminIcon=await ensureTenantAdminIcon(tenantId);
-    const {ownerAuthUid,ownerAuthEmail,...tenant}=profile || {};
-    res.json({success:true,tenantId,tenant:{...tenant,id:tenantId,adminIcon},config:{services:config.data()?.services || [],scheduleSettings:config.data()?.scheduleSettings || {businessOpen:'',businessClose:'',fridayOpen:'',fridayClose:'',durationMinutes:60}}});
+    const tenant={
+      id:tenantId,
+      name:String(profile.name||''),
+      appShortName:String(profile.appShortName||''),
+      tagline:String(profile.tagline||''),
+      ownerName:String(profile.ownerName||profile.name||''),
+      phone:String(profile.phone||''),
+      address:String(profile.address||''),
+      city:String(profile.city||''),
+      primaryColor:String(profile.primaryColor||'#9333ea'),
+      secondaryColor:String(profile.secondaryColor||'#c4b5fd'),
+      adminIcon:isBusinessAdminIconId(profile.adminIcon)?profile.adminIcon:null,
+      coverImage:typeof profile.coverImage==='string'?profile.coverImage:'',
+      status:profile.status,
+      plan:profile.plan,
+      customDomain:String(profile.customDomain||''),
+      createdAt:profile.createdAt,
+    };
+    const rawConfig=config.data()||{};
+    const services=Array.isArray(rawConfig.services)?rawConfig.services.map((service:any)=>({
+      id:service.id,name:service.name,duration_minutes:service.duration_minutes,price:service.price,
+      ...(service.category!==undefined?{category:service.category}:{}),
+      ...(service.description!==undefined?{description:service.description}:{}),
+    })):[];
+    const rawSchedule=rawConfig.scheduleSettings||{};
+    const scheduleSettings={businessOpen:rawSchedule.businessOpen||'',businessClose:rawSchedule.businessClose||'',fridayOpen:rawSchedule.fridayOpen||'',fridayClose:rawSchedule.fridayClose||'',durationMinutes:Number(rawSchedule.durationMinutes)||60};
+    res.setHeader('Cache-Control','no-store');
+    res.json({success:true,tenantId,tenant,config:{services,scheduleSettings}});
   }catch(err){next(err);}
 });
 

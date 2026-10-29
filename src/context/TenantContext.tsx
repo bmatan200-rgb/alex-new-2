@@ -3,8 +3,6 @@ import { TenantLoading } from '../components/TenantLoading';
 import { pwaMetadata, pwaRoleForPath } from '../utils/pwa';
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react';
 import { useLocation } from 'react-router-dom';
-import { doc, getDoc } from 'firebase/firestore';
-import { db } from '../lib/firebase';
 import { TenantInfo, Service, ScheduleSettings, SalonInfo } from '../types';
 import { SALON_INFO, SERVICES, DEFAULT_SCHEDULE_SETTINGS } from '../utils/storage';
 

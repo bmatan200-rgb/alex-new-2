@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { blocksForDay, isCalendarBlock, releaseDayBlocks, publicBusyAppointment, CALENDAR_BLOCK_LABEL } from '../src/utils/calendarBlocks';
-import { getDailySlotsOccupancy } from '../src/utils/dateUtils';
+import { findEarliestAvailableSlot, getDailySlotsOccupancy } from '../src/utils/dateUtils';
 import type { Appointment } from '../src/types';
 
 const date = '2026-10-08';
@@ -45,4 +45,23 @@ test('customer slots distinguish breaks and clients and become available after r
   assert.equal(getDailySlotsOccupancy(date, [publicBusyAppointment(client.id, client)], 90)[0].status, 'client_booked');
   assert.equal(getDailySlotsOccupancy(date, [{...block, status: 'cancelled'}], 90)[0].status, 'free');
   assert.equal(getDailySlotsOccupancy(date, [client], 90)[0].status, 'client_booked');
+});
+
+test('quick booking skips closed dates and respects existing appointments', () => {
+  const days = [
+    { iso: '2099-01-01', weekday: 'חמישי', dayOfMonth: '01', month: '01', isToday: false, isClosed: true },
+    { iso: '2099-01-02', weekday: 'שישי', dayOfMonth: '02', month: '01', isToday: false, isClosed: false },
+    { iso: '2099-01-03', weekday: 'שבת', dayOfMonth: '03', month: '01', isToday: false, isClosed: false },
+  ];
+  const existing: Appointment[] = [{ ...client, appointment_date: '2099-01-02', start_time: '09:20', end_time: '10:50' }];
+
+  assert.deepEqual(findEarliestAvailableSlot({
+    days,
+    durationMinutes: 90,
+    existingAppointments: existing,
+    businessOpen: '09:20',
+    businessClose: '20:30',
+    fridayOpen: '09:20',
+    fridayClose: '15:00',
+  }), { date: '2099-01-02', time: '10:50' });
 });

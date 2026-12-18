@@ -1807,6 +1807,121 @@ function buildPwaManifest(role, tenantId, tenantName, adminIcon, appShortNameOrC
   };
 }
 
+// server/privacy.ts
+var SUPPORT_APPROVAL_DEFAULT_HOURS = 24;
+var SUPPORT_APPROVAL_MAX_HOURS = 72;
+var SUPPORT_GRANT_TTL_MS = 2 * 60 * 6e4;
+var EMERGENCY_REASON_MIN_LENGTH = 5;
+var EMERGENCY_REASON_MAX_LENGTH = 500;
+var ANONYMIZED_CUSTOMER_NAME = "\u05DC\u05E7\u05D5\u05D7 \u05E9\u05E0\u05DE\u05D7\u05E7";
+function clampApprovalHours(hours) {
+  const parsed = Number(hours);
+  if (!Number.isFinite(parsed) || parsed <= 0) return SUPPORT_APPROVAL_DEFAULT_HOURS;
+  return Math.min(SUPPORT_APPROVAL_MAX_HOURS, Math.max(1, Math.round(parsed)));
+}
+function supportApprovalState(approval, now = Date.now()) {
+  const expiresAt = approval?.expiresAt || "";
+  const expiresMs = Date.parse(expiresAt);
+  const active = !!approval && !approval.revokedAt && Number.isFinite(expiresMs) && expiresMs > now;
+  return {
+    active,
+    approvedAt: approval?.approvedAt || null,
+    expiresAt: active ? expiresAt : null,
+    revokedAt: approval?.revokedAt || null
+  };
+}
+function validateEmergencyReason(reason) {
+  const text2 = typeof reason === "string" ? reason.trim() : "";
+  if (text2.length < EMERGENCY_REASON_MIN_LENGTH) {
+    throw new Error("\u05D2\u05D9\u05E9\u05EA \u05D7\u05D9\u05E8\u05D5\u05DD \u05DE\u05D7\u05D9\u05D9\u05D1\u05EA \u05E1\u05D9\u05D1\u05D4 \u05DB\u05EA\u05D5\u05D1\u05D4");
+  }
+  if (text2.length > EMERGENCY_REASON_MAX_LENGTH) {
+    throw new Error("\u05E1\u05D9\u05D1\u05EA \u05D2\u05D9\u05E9\u05EA \u05D4\u05D7\u05D9\u05E8\u05D5\u05DD \u05D0\u05E8\u05D5\u05DB\u05D4 \u05DE\u05D3\u05D9");
+  }
+  return text2;
+}
+function decideSuperAdminAccess(input) {
+  const now = input.now ?? Date.now();
+  const grant = input.grant;
+  if (!grant || grant.uid !== input.uid || grant.tenantId !== input.tenantId) {
+    return { allowed: false, mode: null, error: "\u05E0\u05D3\u05E8\u05E9 \u05D0\u05D9\u05E9\u05D5\u05E8 \u05D2\u05D9\u05E9\u05EA \u05EA\u05DE\u05D9\u05DB\u05D4 \u05DE\u05D1\u05E2\u05DC \u05D4\u05E2\u05E1\u05E7 \u05D0\u05D5 \u05D2\u05D9\u05E9\u05EA \u05D7\u05D9\u05E8\u05D5\u05DD \u05E2\u05DD \u05E1\u05D9\u05D1\u05D4" };
+  }
+  const grantExpires = Date.parse(grant.expiresAt || "");
+  if (!Number.isFinite(grantExpires) || grantExpires <= now) {
+    return { allowed: false, mode: null, error: "\u05D2\u05D9\u05E9\u05EA \u05D4\u05EA\u05DE\u05D9\u05DB\u05D4 \u05E4\u05D2\u05D4; \u05D9\u05E9 \u05DC\u05D4\u05D9\u05DB\u05E0\u05E1 \u05DE\u05D7\u05D3\u05E9 \u05D1\u05D0\u05D9\u05E9\u05D5\u05E8 \u05D1\u05E2\u05DC \u05D4\u05E2\u05E1\u05E7 \u05D0\u05D5 \u05D1\u05D2\u05D9\u05E9\u05EA \u05D7\u05D9\u05E8\u05D5\u05DD" };
+  }
+  if (grant.mode === "emergency") {
+    if (!grant.reason || grant.reason.trim().length < EMERGENCY_REASON_MIN_LENGTH) {
+      return { allowed: false, mode: null, error: "\u05D2\u05D9\u05E9\u05EA \u05D7\u05D9\u05E8\u05D5\u05DD \u05DE\u05D7\u05D9\u05D9\u05D1\u05EA \u05E1\u05D9\u05D1\u05D4 \u05DB\u05EA\u05D5\u05D1\u05D4" };
+    }
+    return { allowed: true, mode: "emergency" };
+  }
+  if (grant.mode === "approval") {
+    if (!supportApprovalState(input.approval, now).active) {
+      return { allowed: false, mode: null, error: "\u05D0\u05D9\u05E9\u05D5\u05E8 \u05D2\u05D9\u05E9\u05EA \u05D4\u05EA\u05DE\u05D9\u05DB\u05D4 \u05E9\u05DC \u05D1\u05E2\u05DC \u05D4\u05E2\u05E1\u05E7 \u05E4\u05D2 \u05D0\u05D5 \u05D1\u05D5\u05D8\u05DC" };
+    }
+    return { allowed: true, mode: "approval" };
+  }
+  return { allowed: false, mode: null, error: "\u05E0\u05D3\u05E8\u05E9 \u05D0\u05D9\u05E9\u05D5\u05E8 \u05D2\u05D9\u05E9\u05EA \u05EA\u05DE\u05D9\u05DB\u05D4 \u05DE\u05D1\u05E2\u05DC \u05D4\u05E2\u05E1\u05E7 \u05D0\u05D5 \u05D2\u05D9\u05E9\u05EA \u05D7\u05D9\u05E8\u05D5\u05DD \u05E2\u05DD \u05E1\u05D9\u05D1\u05D4" };
+}
+function grantExpiry(mode, approval, now = Date.now()) {
+  const grantCap = now + SUPPORT_GRANT_TTL_MS;
+  if (mode === "approval") {
+    const approvalExpires = Date.parse(approval?.expiresAt || "");
+    if (Number.isFinite(approvalExpires)) return new Date(Math.min(grantCap, approvalExpires)).toISOString();
+  }
+  return new Date(grantCap).toISOString();
+}
+function anonymizedAppointmentPatch(nowIso) {
+  return {
+    customer_name: ANONYMIZED_CUSTOMER_NAME,
+    customer_phone: "",
+    customer_phone_normalized: "",
+    notes: "",
+    accessTokenHash: null,
+    anonymizedAt: nowIso,
+    updatedAt: nowIso
+  };
+}
+function anonymizeAuditSnapshot(snapshot) {
+  if (!snapshot || typeof snapshot !== "object") return snapshot;
+  return {
+    ...snapshot,
+    customer_name: ANONYMIZED_CUSTOMER_NAME,
+    customer_phone: "",
+    notes: ""
+  };
+}
+function isFutureActiveAppointment(row, clock) {
+  if (!row || row.status !== "active") return false;
+  if (row.appointment_date > clock.dateIso) return true;
+  return row.appointment_date === clock.dateIso && String(row.start_time || "") > clock.timeStr;
+}
+function retentionCutoffDate(months, todayIso) {
+  const parsed = Number(months);
+  const safeMonths = [6, 12, 24, 36, 60].includes(parsed) ? parsed : 24;
+  const date = /* @__PURE__ */ new Date(todayIso + "T12:00:00Z");
+  date.setUTCMonth(date.getUTCMonth() - safeMonths);
+  return date.toISOString().slice(0, 10);
+}
+var AUDIT_FORBIDDEN_KEYS = /customer|phone|name|notes|signature/i;
+function privacyAuditEntry(input) {
+  const meta = {};
+  for (const [key, value] of Object.entries(input.meta || {})) {
+    if (!AUDIT_FORBIDDEN_KEYS.test(key)) meta[key] = value;
+  }
+  return {
+    type: input.type,
+    tenantId: input.tenantId,
+    actorUid: input.actorUid,
+    actorRole: input.actorRole,
+    mode: input.mode || null,
+    reason: input.reason ? String(input.reason).slice(0, EMERGENCY_REASON_MAX_LENGTH) : "",
+    at: input.at || (/* @__PURE__ */ new Date()).toISOString(),
+    ...meta
+  };
+}
+
 // server.ts
 var import_config = require("dotenv/config");
 var import_node_crypto4 = require("node:crypto");
@@ -1866,7 +1981,6 @@ var doc = (base, ...segments) => {
 var getDoc = (ref) => ref.get();
 var getDocs = (ref) => ref.get();
 var setDoc = (ref, data, options) => options?.merge ? ref.set(data, { merge: true }) : ref.set(data);
-var deleteDoc = (ref) => ref.delete();
 var clampMs = (value, fallback, min, max) => {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
@@ -2099,7 +2213,7 @@ async function cancelBooking(req, res) {
     const { appointmentId, accessToken } = req.body;
     if (!validId(appointmentId)) return res.status(400).json({ success: false, error: "Invalid appointment ID" });
     const admin = req.adminPayload || await optionalAdmin(req);
-    const allowed = admin && authorizeTenant(admin, [tenantId], tenantId) === tenantId;
+    const allowed = admin ? await adminCanManageTenant(req, admin, tenantId) : false;
     const customer = await verifiedCustomer(req);
     await activeTenant(tenantId);
     await db.runTransaction(async (tx) => {
@@ -2131,7 +2245,7 @@ app.post("/api/appointments/list", async (req, res) => {
     const tenantId = req.tenantId;
     const tenant = await activeTenant(tenantId);
     const admin = await optionalAdmin(req);
-    const canRead = !!(admin && authorizeTenant(admin, [tenantId], tenantId) === tenantId);
+    const canRead = admin ? await adminCanManageTenant(req, admin, tenantId) : false;
     const capabilities = req.body?.capabilities || {};
     const customer = await verifiedCustomer(req);
     const legacyRows = [];
@@ -2168,7 +2282,7 @@ app.post("/api/appointments/book", async (req, res) => {
     }
     const tenantId = req.tenantId;
     const admin = await optionalAdmin(req);
-    const canManage = !!(admin && authorizeTenant(admin, [tenantId], tenantId) === tenantId);
+    const canManage = admin ? await adminCanManageTenant(req, admin, tenantId) : false;
     const a = req.body?.appointment || {};
     const block = canManage && a.customer_phone === "\u05D7\u05E1\u05D9\u05DE\u05EA \u05D9\u05D5\u05DE\u05DF";
     if (!block) validateBookingDetails(a);
@@ -2353,6 +2467,7 @@ async function exportCalendar(req, res) {
     if (forReset) await recentPasswordAuth(req);
     const tenantId = forReset ? String(req.body?.tenantId || "").trim() : req.tenantId;
     if (!validId(tenantId)) throw new Error("\u05D9\u05E9 \u05DC\u05D1\u05D7\u05D5\u05E8 \u05E2\u05E1\u05E7 \u05EA\u05E7\u05D9\u05DF");
+    if (forReset) await assertSuperAdminPrivacyAccess(req, tenantId);
     const tenant = await getTenantDoc(tenantId).get();
     if (!tenant.exists) throw new Error("\u05D4\u05E2\u05E1\u05E7 \u05DC\u05D0 \u05E0\u05DE\u05E6\u05D0");
     const revision = Number(tenant.data()?.calendarRevision || 0);
@@ -2370,9 +2485,10 @@ async function exportCalendar(req, res) {
     if (!forReset) return res.json({ success: true, backup });
     const digest = hash(JSON.stringify(backup));
     await doc(db, "tenants", tenantId, "calendar_exports", exportId).create({ revision, digest, uid: req.adminPayload.uid, createdAt: Date.now(), used: false, count: appointments.length });
+    await writePrivacyAudit(privacyAuditEntry({ type: "calendar_export", tenantId, actorUid: req.adminPayload.uid, actorRole: "super_admin", mode: req.privacyAccess?.mode, meta: { count: appointments.length } }));
     res.json({ success: true, exportId, digest, backup });
   } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
+    res.status(err?.code === "PRIVACY_ACCESS_REQUIRED" ? 403 : 400).json({ success: false, code: err?.code, error: err.message });
   }
 }
 app.post("/api/admin/calendar/export", requireAdmin, exportCalendar);
@@ -2425,43 +2541,8 @@ app.post("/api/admin/business-export", requireAdmin, async (req, res) => {
     res.status(400).json({ success: false, error: err?.message || "\u05DC\u05D0 \u05E0\u05D9\u05EA\u05DF \u05DC\u05D4\u05DB\u05D9\u05DF \u05D0\u05EA \u05E7\u05D5\u05D1\u05E5 \u05D4\u05E2\u05E1\u05E7" });
   }
 });
-function csvValue(value) {
-  let text2 = String(value ?? "");
-  if (/^[\s]*[=+@-]/.test(text2)) text2 = "'" + text2;
-  return '"' + text2.replace(/"/g, '""') + '"';
-}
 app.get("/api/super-admin/customers/export.csv", requireSuperAdmin, async (_req, res) => {
-  try {
-    const tenants = await collection(db, "tenants").get(), usable = tenants.docs.filter((d) => !["deleted", "deleting"].includes(d.data()?.status));
-    const rows = [["\u05DE\u05D6\u05D4\u05D4 \u05E2\u05E1\u05E7", "\u05E9\u05DD \u05E2\u05E1\u05E7", "\u05E9\u05DD \u05DC\u05E7\u05D5\u05D7/\u05D4", "\u05D8\u05DC\u05E4\u05D5\u05DF", "\u05D4\u05E2\u05E8\u05D5\u05EA", "\u05E0\u05D5\u05E6\u05E8 \u05D1\u05EA\u05D0\u05E8\u05D9\u05DA", "\u05DB\u05E0\u05D9\u05E1\u05D4 \u05D0\u05D7\u05E8\u05D5\u05E0\u05D4", "\u05DE\u05E1\u05E4\u05E8 \u05EA\u05D5\u05E8\u05D9\u05DD", "\u05EA\u05D5\u05E8 \u05D0\u05D7\u05E8\u05D5\u05DF"]];
-    await runBounded(usable, 8, async (t) => {
-      const tenantData = t.data(), [customers, appointments] = await Promise.all([collection(db, "tenants", t.id, "customers").get(), getTenantAppointmentsRef(t.id).get()]);
-      const byPhone = /* @__PURE__ */ new Map();
-      for (const a of appointments.docs) {
-        const data = a.data(), phone = normalizePhone(data.customer_phone);
-        if (!phone || ["\u05D7\u05E1\u05D9\u05DE\u05EA \u05D9\u05D5\u05DE\u05DF", "\u05E9\u05E8\u05D9\u05D5\u05DF \u05D9\u05D6\u05D5\u05DD"].includes(data.customer_phone)) continue;
-        const prior = byPhone.get(phone) || { count: 0, lastDate: "", name: data.customer_name || "" };
-        if (data.status !== "cancelled") prior.count++;
-        if (data.appointment_date > prior.lastDate) prior.lastDate = data.appointment_date;
-        byPhone.set(phone, prior);
-      }
-      const customerMap = /* @__PURE__ */ new Map();
-      for (const c of customers.docs) {
-        const data = c.data(), phone = normalizePhone(data.phone) || c.id.replace("cust_", ""), activity = byPhone.get(phone);
-        customerMap.set(phone, { full_name: data.full_name || activity?.name || "", phone: data.phone || phone, notes: data.notes || "", created_at: data.created_at || "", last_login_at: data.last_login_at || "", count: activity?.count || 0, lastDate: activity?.lastDate || "" });
-      }
-      for (const [phone, activity] of byPhone) if (!customerMap.has(phone)) customerMap.set(phone, { full_name: activity.name, phone, notes: "", created_at: "", last_login_at: "", count: activity.count, lastDate: activity.lastDate });
-      for (const c of customerMap.values()) rows.push([t.id, tenantData.name || t.id, c.full_name, c.phone, c.notes, c.created_at, c.last_login_at, c.count, c.lastDate]);
-    });
-    const body = "\uFEFF" + rows.map((row) => row.map(csvValue).join(",")).join("\r\n");
-    res.setHeader("Cache-Control", "no-store");
-    res.setHeader("Content-Type", "text/csv; charset=utf-8");
-    res.setHeader("Content-Disposition", 'attachment; filename="all-business-customers.csv"');
-    res.send(body);
-  } catch (err) {
-    const quota = noteFirestoreQuota(err, "Super Admin all-customer export");
-    res.status(quota ? 503 : 500).json({ success: false, error: quota ? "\u05DE\u05DB\u05E1\u05EA \u05DE\u05E1\u05D3 \u05D4\u05E0\u05EA\u05D5\u05E0\u05D9\u05DD \u05DE\u05DC\u05D0\u05D4 \u05D6\u05DE\u05E0\u05D9\u05EA" : "\u05D9\u05D9\u05E6\u05D5\u05D0 \u05D4\u05DC\u05E7\u05D5\u05D7\u05D5\u05EA \u05E0\u05DB\u05E9\u05DC" });
-  }
+  return res.status(410).json({ success: false, code: "PRIVACY_EXPORT_REMOVED", error: "\u05D9\u05D9\u05E6\u05D5\u05D0 \u05DC\u05E7\u05D5\u05D7\u05D5\u05EA \u05DE\u05DB\u05DC \u05D4\u05E2\u05E1\u05E7\u05D9\u05DD \u05D4\u05D5\u05E1\u05E8 \u05DE\u05D8\u05E2\u05DE\u05D9 \u05E4\u05E8\u05D8\u05D9\u05D5\u05EA. \u05DB\u05DC \u05D1\u05E2\u05DC \u05E2\u05E1\u05E7 \u05D9\u05DB\u05D5\u05DC \u05DC\u05D9\u05D9\u05E6\u05D0 \u05D0\u05EA \u05DC\u05E7\u05D5\u05D7\u05D5\u05EA\u05D9\u05D5 \u05DE\u05D4\u05DC\u05D5\u05D7 \u05E9\u05DC\u05D5." });
 });
 function safeExport(value) {
   return JSON.parse(JSON.stringify(value, (key, v) => /password|secret|token|apiKey|credential|recoveryCode|codeHash/i.test(key) ? void 0 : v));
@@ -2481,7 +2562,9 @@ async function legacyBusinessRows(tenantId, read = (operation) => operation()) {
 }
 app.post("/api/super-admin/tenants/:tenantId/export", requireSuperAdmin, async (req, res) => {
   try {
-    const tenantId = req.params.tenantId, ref = getTenantDoc(tenantId), tenant = await ref.get();
+    const tenantId = req.params.tenantId;
+    await assertSuperAdminPrivacyAccess(req, tenantId);
+    const ref = getTenantDoc(tenantId), tenant = await ref.get();
     if (!tenant.exists) return res.status(404).json({ success: false, error: "\u05D4\u05E2\u05E1\u05E7 \u05DC\u05D0 \u05E0\u05DE\u05E6\u05D0" });
     if (tenant.data()?.status === "deleting" || tenant.data()?.dataCleanupPending) throw new Error("\u05DE\u05D7\u05D9\u05E7\u05D4 \u05D0\u05D5 \u05E0\u05D9\u05E7\u05D5\u05D9 \u05DB\u05D1\u05E8 \u05D4\u05D7\u05DC\u05D5; \u05D9\u05E9 \u05DC\u05D4\u05E9\u05DC\u05D9\u05DD \u05D0\u05EA \u05D4\u05E4\u05E2\u05D5\u05DC\u05D4 \u05DC\u05E4\u05E0\u05D9 \u05D9\u05D9\u05E6\u05D5\u05D0 \u05D7\u05D3\u05E9");
     const exporter = createBusinessTreeExporter(db), related = {};
@@ -2508,10 +2591,11 @@ app.post("/api/super-admin/tenants/:tenantId/export", requireSuperAdmin, async (
     const backup = safeExport({ activityCsv: activityCsv(tree.data.name || tenantId, appointments), schemaVersion: 51, tenantId, exportedAt: (/* @__PURE__ */ new Date()).toISOString(), tenant: tree, related });
     const exportId = (0, import_node_crypto4.randomUUID)();
     await ref.collection("lifecycle_exports").doc(exportId).create({ uid: req.adminPayload.uid, createdAt: Date.now(), tenantId, stateUpdatedAt: tenant.data()?.updatedAt || null, calendarRevision: Number(tenant.data()?.calendarRevision || 0), purpose: req.body?.purpose === "cleanup" ? "cleanup" : "backup" });
+    await writePrivacyAudit(privacyAuditEntry({ type: "tenant_export", tenantId, actorUid: req.adminPayload.uid, actorRole: "super_admin", mode: req.privacyAccess?.mode, meta: { purpose: req.body?.purpose === "cleanup" ? "cleanup" : "backup" } }));
     res.setHeader("Cache-Control", "no-store");
     res.json({ success: true, backup, exportId });
   } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
+    res.status(err?.code === "PRIVACY_ACCESS_REQUIRED" ? 403 : 400).json({ success: false, code: err?.code, error: err.message });
   }
 });
 app.post("/api/super-admin/tenants/:tenantId/status", requireSuperAdmin, async (req, res) => {
@@ -2545,6 +2629,7 @@ app.post("/api/super-admin/tenants/:tenantId/activity/clear", requireSuperAdmin,
   let started = false;
   try {
     await recentPasswordAuth(req);
+    await assertSuperAdminPrivacyAccess(req, tenantId);
     if (req.body?.confirmation !== tenantId || req.body?.downloadConfirmed !== true) throw new Error("\u05E0\u05D3\u05E8\u05E9 \u05DC\u05E9\u05DE\u05D5\u05E8 \u05D2\u05D9\u05D1\u05D5\u05D9 \u05D5\u05DC\u05D4\u05E7\u05DC\u05D9\u05D3 \u05D0\u05EA \u05DE\u05D6\u05D4\u05D4 \u05D4\u05E2\u05E1\u05E7 \u05DC\u05D0\u05D9\u05E9\u05D5\u05E8");
     await db.runTransaction(async (tx) => {
       const current = await tx.get(ref), data = current.data();
@@ -2568,7 +2653,7 @@ app.post("/api/super-admin/tenants/:tenantId/activity/clear", requireSuperAdmin,
       return ["prepared", "sending"].includes(v.status) && Number(v.leaseUntil) > Date.now() || v.status === "in_progress" && Date.parse(v.claimedAt) > Date.now() - 12e4;
     }) || jobs.docs.some((d) => d.data().token && Number(d.data().nextCheckAt) > Date.now());
     if (inFlight) throw new Error("\u05D9\u05E9 \u05D4\u05D5\u05D3\u05E2\u05EA SMS \u05D1\u05EA\u05D4\u05DC\u05D9\u05DA \u05E9\u05DC\u05D9\u05D7\u05D4 \u05D0\u05D5 \u05D1\u05D3\u05D9\u05E7\u05EA \u05DE\u05E1\u05D9\u05E8\u05D4. \u05D9\u05E9 \u05DC\u05D4\u05DE\u05EA\u05D9\u05DF \u05E9\u05EA\u05D9 \u05D3\u05E7\u05D5\u05EA \u05D5\u05DC\u05E0\u05E1\u05D5\u05EA \u05E9\u05D5\u05D1");
-    const activityCollections = ["appointments", "customers", "sms_logs", "whatsapp_logs", "reminder_locks", "booking_days", "customer_access", "customer_recovery", "calendar_resets", "calendar_exports", "lifecycle_exports"];
+    const activityCollections = ["appointments", "customers", "sms_logs", "whatsapp_logs", "reminder_locks", "booking_days", "customer_access", "customer_recovery", "calendar_resets", "calendar_exports", "lifecycle_exports", "support_grants"];
     await runBounded(activityCollections, 3, async (name) => {
       await db.recursiveDelete(ref.collection(name));
     });
@@ -2613,6 +2698,7 @@ app.post("/api/super-admin/tenants/:tenantId/activity/clear", requireSuperAdmin,
       tx.update(ref, { dataCleanupPending: false, dataCleanupToken: null, dataCleanupLeaseUntil: 0, lastDataCleanupAt: (/* @__PURE__ */ new Date()).toISOString(), calendarGeneration: (0, import_node_crypto4.randomUUID)(), calendarResetAt: null, calendarRevision: Number(current.data()?.calendarRevision || 0) + 1, totalAppointments: 0, totalCustomers: 0, totalRevenue: 0, updatedAt: (/* @__PURE__ */ new Date()).toISOString() });
     });
     recentSmsLogs = recentSmsLogs.filter((entry) => entry.tenantId !== tenantId);
+    await writePrivacyAudit(privacyAuditEntry({ type: "activity_clear", tenantId, actorUid: req.adminPayload.uid, actorRole: "super_admin", mode: req.privacyAccess?.mode }));
     invalidateTenantCaches(tenantId);
     res.json({ success: true, status: "suspended" });
   } catch (err) {
@@ -2666,11 +2752,14 @@ app.post("/api/admin/settings/schedule", requireAdmin, async (req, res) => {
     return res.status(500).json({ success: false, error: err.message });
   }
 });
-app.post("/api/admin/migrate-legacy-alex", requireSuperAdmin, async (_req, res, next) => {
+app.post("/api/admin/migrate-legacy-alex", requireSuperAdmin, async (req, res, next) => {
   try {
+    await assertSuperAdminPrivacyAccess(req, PRIMARY_TENANT_ID);
     await ensurePrimaryTenant();
+    await writePrivacyAudit(privacyAuditEntry({ type: "legacy_migration", tenantId: PRIMARY_TENANT_ID, actorUid: req.adminPayload.uid, actorRole: "super_admin", mode: req.privacyAccess?.mode }));
     res.json({ success: true, message: "Migration completed; source data preserved" });
   } catch (err) {
+    if (err?.code === "PRIVACY_ACCESS_REQUIRED") return res.status(403).json({ success: false, code: err.code, error: err.message });
     next(err);
   }
 });
@@ -2770,17 +2859,120 @@ app.get("/api/admin/customers", requireAdmin, async (req, res) => {
     return res.status(quotaExceeded ? 503 : 500).json({ success: false, error: quotaExceeded ? "Firestore quota temporarily exhausted" : err.message });
   }
 });
-app.delete("/api/admin/customers/:id", requireAdmin, async (req, res) => {
+async function anonymizeAppointmentDocs(docs, nowIso, cancelFuture) {
+  const clock = israelClock();
+  let futureCancelled = 0;
+  await runBounded(docs, 10, async (d) => {
+    const data = d.data() || {};
+    const future = cancelFuture && isFutureActiveAppointment(data, clock);
+    if (future) futureCancelled++;
+    await d.ref.update({
+      ...anonymizedAppointmentPatch(nowIso),
+      ...future ? { status: "cancelled", cancelledAt: nowIso, cancelledBy: "admin", cancellationReason: "\u05DE\u05D7\u05D9\u05E7\u05EA \u05E4\u05E8\u05D8\u05D9 \u05DC\u05E7\u05D5\u05D7" } : {}
+    });
+    const audit = await d.ref.collection("audit").get();
+    await runBounded(audit.docs, 10, async (event) => {
+      const e = event.data() || {};
+      await event.ref.update({
+        ...e.before ? { before: anonymizeAuditSnapshot(e.before) } : {},
+        ...e.after ? { after: anonymizeAuditSnapshot(e.after) } : {},
+        ...e.reason ? { reason: "" } : {}
+      });
+    });
+  });
+  return futureCancelled;
+}
+async function eraseCustomer(req, res) {
   try {
-    const { id } = req.params;
-    const tenantId = String(req.query?.tenant || req.tenantId || "alex_beauty");
-    if (!id) return res.status(400).json({ success: false, error: "Missing customer id" });
-    await deleteDoc(doc(db, "tenants", tenantId, "customers", id));
-    superAdminTenantsCache = null;
-    return res.json({ success: true });
+    const tenantId = req.tenantId;
+    const id = String(req.params.id || "");
+    if (!validId(id)) return res.status(400).json({ success: false, error: "\u05DE\u05D6\u05D4\u05D4 \u05DC\u05E7\u05D5\u05D7 \u05DC\u05D0 \u05EA\u05E7\u05D9\u05DF" });
+    const customerRef = doc(db, "tenants", tenantId, "customers", id);
+    const customerSnap = await customerRef.get();
+    const phone = phoneDigits(customerSnap.data()?.phone) || phoneDigits(id.replace(/^cust_/, "")) || phoneDigits(req.body?.phone);
+    if (!customerSnap.exists && !phone) return res.status(404).json({ success: false, error: "\u05D4\u05DC\u05E7\u05D5\u05D7 \u05DC\u05D0 \u05E0\u05DE\u05E6\u05D0" });
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const admin = req.adminPayload;
+    const [appointmentsSnap, customersSnap, smsLogsSnap, accessSnap, locksSnap, jobsSnap] = await Promise.all([
+      getTenantAppointmentsRef(tenantId).get(),
+      collection(db, "tenants", tenantId, "customers").get(),
+      collection(db, "tenants", tenantId, "sms_logs").get(),
+      phone ? collection(db, "tenants", tenantId, "customer_access").where("phone", "==", phone).get() : Promise.resolve({ docs: [] }),
+      collection(db, "tenants", tenantId, "reminder_locks").get(),
+      collection(db, DELIVERY_JOBS).where("tenantId", "==", tenantId).get()
+    ]);
+    const matchesPhone = (value) => !!phone && phoneDigits(value) === phone;
+    const appointmentDocs = appointmentsSnap.docs.filter((d) => matchesPhone(d.data()?.customer_phone) || phone && d.data()?.customer_phone_normalized === phone);
+    const futureCancelled = await anonymizeAppointmentDocs(appointmentDocs, nowIso, true);
+    let legacyAnonymized = 0;
+    if (phone) {
+      const [legacyAppointments, legacyCustomers] = await Promise.all([collection(db, "appointments").get(), collection(db, "customers").get()]);
+      const owned = (d) => d.data()?.tenantId === tenantId || tenantId === PRIMARY_TENANT_ID && !d.data()?.tenantId;
+      const legacyDocs = legacyAppointments.docs.filter((d) => owned(d) && matchesPhone(d.data()?.customer_phone));
+      legacyAnonymized = legacyDocs.length;
+      await anonymizeAppointmentDocs(legacyDocs, nowIso, true);
+      await runBounded(legacyCustomers.docs.filter((d) => owned(d) && matchesPhone(d.data()?.phone)), 10, async (d) => {
+        await d.ref.delete();
+      });
+    }
+    await runBounded(customersSnap.docs.filter((d) => d.id === id || matchesPhone(d.data()?.phone)), 10, async (d) => {
+      await d.ref.delete();
+    });
+    if (customerSnap.exists) await customerRef.delete().catch(() => {
+    });
+    await runBounded(smsLogsSnap.docs.filter((d) => matchesPhone(d.data()?.recipientPhone)), 10, async (d) => {
+      await d.ref.delete();
+    });
+    await runBounded(accessSnap.docs, 10, async (d) => {
+      await d.ref.delete();
+    });
+    if (phone) await doc(db, "tenants", tenantId, "customer_recovery", hash(phone)).delete().catch(() => {
+    });
+    await runBounded(locksSnap.docs.filter((d) => phone && d.id.includes(phone)), 10, async (d) => {
+      await d.ref.delete();
+    });
+    await runBounded(jobsSnap.docs.filter((d) => matchesPhone(d.data()?.expectedPhone)), 10, async (d) => {
+      await d.ref.delete();
+    });
+    await writePrivacyAudit(privacyAuditEntry({
+      type: "customer_erased",
+      tenantId,
+      actorUid: admin.uid,
+      actorRole: admin.role,
+      mode: req.privacyAccess?.mode || null,
+      meta: { appointments: appointmentDocs.length + legacyAnonymized, futureCancelled }
+    }));
+    invalidateTenantCaches(tenantId);
+    return res.json({ success: true, anonymizedAppointments: appointmentDocs.length + legacyAnonymized, futureCancelled });
   } catch (err) {
-    const quotaExceeded = noteFirestoreQuota(err, "customer delete");
+    const quotaExceeded = noteFirestoreQuota(err, "customer erase");
     return res.status(quotaExceeded ? 503 : 500).json({ success: false, error: quotaExceeded ? "Firestore quota temporarily exhausted" : err.message });
+  }
+}
+app.post("/api/admin/customers/:id/erase", requireAdmin, eraseCustomer);
+app.delete("/api/admin/customers/:id", requireAdmin, eraseCustomer);
+app.post("/api/admin/privacy/retention-anonymize", requireAdmin, async (req, res) => {
+  try {
+    if (req.body?.confirm !== true) return res.status(400).json({ success: false, error: "\u05E0\u05D3\u05E8\u05E9 \u05D0\u05D9\u05E9\u05D5\u05E8 \u05DE\u05E4\u05D5\u05E8\u05E9 \u05DC\u05D0\u05E0\u05D5\u05E0\u05D9\u05DE\u05D9\u05D6\u05E6\u05D9\u05D9\u05EA \u05EA\u05D5\u05E8\u05D9\u05DD \u05D9\u05E9\u05E0\u05D9\u05DD" });
+    const tenantId = req.tenantId;
+    const months = [6, 12, 24, 36, 60].includes(Number(req.body?.months)) ? Number(req.body.months) : 24;
+    const cutoff = retentionCutoffDate(months, israelClock().dateIso);
+    const snap = await getTenantAppointmentsRef(tenantId).where("appointment_date", "<", cutoff).get();
+    const docs = snap.docs.filter((d) => !d.data()?.anonymizedAt && d.data()?.recordType !== "calendar_block");
+    await anonymizeAppointmentDocs(docs, (/* @__PURE__ */ new Date()).toISOString(), false);
+    const admin = req.adminPayload;
+    await writePrivacyAudit(privacyAuditEntry({
+      type: "retention_anonymize",
+      tenantId,
+      actorUid: admin.uid,
+      actorRole: admin.role,
+      mode: req.privacyAccess?.mode || null,
+      meta: { months, cutoff, appointments: docs.length }
+    }));
+    invalidateTenantCaches(tenantId);
+    return res.json({ success: true, cutoff, anonymizedAppointments: docs.length });
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err?.message || "\u05D4\u05D0\u05E0\u05D5\u05E0\u05D9\u05DE\u05D9\u05D6\u05E6\u05D9\u05D4 \u05E0\u05DB\u05E9\u05DC\u05D4" });
   }
 });
 async function registerCustomer(req, res) {
@@ -2814,7 +3006,7 @@ async function registerCustomer(req, res) {
 }
 app.post("/api/customer/register", registerCustomer);
 var PRIMARY_SUPER_ADMIN_EMAIL = "bmatan200@gmail.com";
-var APP_VERSION = "56.0.0";
+var APP_VERSION = "58.0.0";
 function getSuperAdminEmails() {
   return [PRIMARY_SUPER_ADMIN_EMAIL];
 }
@@ -2865,6 +3057,13 @@ async function requireAdmin(req, res, next) {
     const tenant = await getTenantDoc(req.tenantId).get();
     if (!tenant.exists || !["active", "trial"].includes(tenant.data()?.status)) return res.status(403).json({ success: false, error: "\u05D4\u05E2\u05E1\u05E7 \u05DE\u05D5\u05E9\u05D1\u05EA \u05D0\u05D5 \u05DC\u05D0 \u05E0\u05DE\u05E6\u05D0" });
     req.adminPayload = admin;
+    if (admin.role === "super_admin" && !PRIVACY_EXEMPT_ADMIN_PATHS.has(req.path)) {
+      try {
+        await assertSuperAdminPrivacyAccess(req, req.tenantId);
+      } catch (privacyErr) {
+        return res.status(403).json({ success: false, code: "PRIVACY_ACCESS_REQUIRED", error: privacyErr.message });
+      }
+    }
     return next();
   } catch (err) {
     console.warn("[Auth] token verification failed:", err?.message);
@@ -2883,6 +3082,135 @@ async function requireSuperAdmin(req, res, next) {
     return res.status(401).json({ success: false, error: "\u05D4\u05D4\u05EA\u05D7\u05D1\u05E8\u05D5\u05EA \u05E4\u05D2\u05D4, \u05D9\u05E9 \u05DC\u05D4\u05EA\u05D7\u05D1\u05E8 \u05DE\u05D7\u05D3\u05E9" });
   }
 }
+var PRIVACY_EXEMPT_ADMIN_PATHS = /* @__PURE__ */ new Set([
+  "/api/admin/settings/services",
+  "/api/admin/settings/schedule",
+  "/api/admin/support-access",
+  "/api/sms/settings",
+  "/api/whatsapp/settings",
+  "/api/whatsapp/sync-settings",
+  "/api/whatsapp/diagnose",
+  "/api/whatsapp/sync-appointments"
+]);
+async function writePrivacyAudit(entry) {
+  await doc(db, "privacy_audit", (0, import_node_crypto4.randomUUID)()).set(entry);
+}
+async function verifySuperAdminGrant(req, tenantId) {
+  const admin = req.adminPayload;
+  const grantId = String(req.headers["x-support-grant"] || req.body?.supportGrantId || "");
+  if (!admin || admin.role !== "super_admin" || !validId(grantId)) {
+    return decideSuperAdminAccess({ grant: null, approval: null, uid: admin?.uid || "", tenantId });
+  }
+  const [grantSnap, tenantSnap] = await Promise.all([
+    doc(db, "tenants", tenantId, "support_grants", grantId).get(),
+    getTenantDoc(tenantId).get()
+  ]);
+  return decideSuperAdminAccess({
+    grant: grantSnap.exists ? grantSnap.data() : null,
+    approval: tenantSnap.data()?.supportAccess,
+    uid: admin.uid,
+    tenantId
+  });
+}
+async function assertSuperAdminPrivacyAccess(req, tenantId) {
+  const decision = await verifySuperAdminGrant(req, tenantId);
+  if (!decision.allowed) {
+    throw Object.assign(new Error(decision.error || "\u05E0\u05D3\u05E8\u05E9 \u05D0\u05D9\u05E9\u05D5\u05E8 \u05D2\u05D9\u05E9\u05EA \u05EA\u05DE\u05D9\u05DB\u05D4 \u05DE\u05D1\u05E2\u05DC \u05D4\u05E2\u05E1\u05E7 \u05D0\u05D5 \u05D2\u05D9\u05E9\u05EA \u05D7\u05D9\u05E8\u05D5\u05DD \u05E2\u05DD \u05E1\u05D9\u05D1\u05D4"), { status: 403, code: "PRIVACY_ACCESS_REQUIRED" });
+  }
+  req.privacyAccess = { mode: decision.mode, grantId: String(req.headers["x-support-grant"] || req.body?.supportGrantId || "") };
+  return decision;
+}
+async function adminCanManageTenant(req, admin, tenantId) {
+  if (!admin || authorizeTenant(admin, [tenantId], tenantId) !== tenantId) return false;
+  if (admin.role !== "super_admin") return true;
+  req.adminPayload = admin;
+  return (await verifySuperAdminGrant(req, tenantId)).allowed;
+}
+function publicSupportAccess(tenantData) {
+  const state = supportApprovalState(tenantData?.supportAccess);
+  return { supportAccessActive: state.active, supportAccessExpiresAt: state.expiresAt };
+}
+async function privacyAuditForTenant(tenantId, limit = 50) {
+  const snap = await collection(db, "privacy_audit").where("tenantId", "==", tenantId).get();
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, limit);
+}
+app.post("/api/admin/support-access", requireAdmin, async (req, res) => {
+  try {
+    const admin = req.adminPayload;
+    if (admin.role !== "business_admin") return res.status(403).json({ success: false, error: "\u05E8\u05E7 \u05D1\u05E2\u05DC \u05D4\u05E2\u05E1\u05E7 \u05D9\u05DB\u05D5\u05DC \u05DC\u05D0\u05E9\u05E8 \u05D2\u05D9\u05E9\u05EA \u05EA\u05DE\u05D9\u05DB\u05D4" });
+    const tenantId = req.tenantId;
+    const action = req.body?.action;
+    const now = /* @__PURE__ */ new Date();
+    if (action === "approve") {
+      const hours = clampApprovalHours(req.body?.hours);
+      const expiresAt = new Date(now.getTime() + hours * 60 * 6e4).toISOString();
+      await getTenantDoc(tenantId).update({ supportAccess: { approvedByUid: admin.uid, approvedAt: now.toISOString(), expiresAt, revokedAt: null } });
+      await writePrivacyAudit(privacyAuditEntry({ type: "support_approved", tenantId, actorUid: admin.uid, actorRole: "business_admin", meta: { hours, expiresAt } }));
+      invalidateTenantCaches(tenantId);
+      return res.json({ success: true, supportAccess: { active: true, approvedAt: now.toISOString(), expiresAt } });
+    }
+    if (action === "revoke") {
+      const tenant = await getTenantDoc(tenantId).get();
+      const current = tenant.data()?.supportAccess || {};
+      await getTenantDoc(tenantId).update({ supportAccess: { ...current, revokedAt: now.toISOString() } });
+      await writePrivacyAudit(privacyAuditEntry({ type: "support_revoked", tenantId, actorUid: admin.uid, actorRole: "business_admin" }));
+      invalidateTenantCaches(tenantId);
+      return res.json({ success: true, supportAccess: { active: false, approvedAt: current.approvedAt || null, expiresAt: null } });
+    }
+    return res.status(400).json({ success: false, error: "\u05E4\u05E2\u05D5\u05DC\u05D4 \u05DC\u05D0 \u05EA\u05E7\u05D9\u05E0\u05D4" });
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err?.message || "\u05D4\u05E4\u05E2\u05D5\u05DC\u05D4 \u05E0\u05DB\u05E9\u05DC\u05D4" });
+  }
+});
+app.get("/api/admin/support-access", requireAdmin, async (req, res) => {
+  try {
+    const tenantId = req.tenantId;
+    const tenant = await getTenantDoc(tenantId).get();
+    const state = supportApprovalState(tenant.data()?.supportAccess);
+    const audit = await privacyAuditForTenant(tenantId);
+    return res.json({ success: true, supportAccess: state, audit });
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err?.message || "\u05DC\u05D0 \u05E0\u05D9\u05EA\u05DF \u05DC\u05D8\u05E2\u05D5\u05DF \u05D0\u05EA \u05DE\u05E6\u05D1 \u05D2\u05D9\u05E9\u05EA \u05D4\u05EA\u05DE\u05D9\u05DB\u05D4" });
+  }
+});
+app.post("/api/super-admin/tenants/:tenantId/support-access/enter", requireSuperAdmin, async (req, res) => {
+  try {
+    const tenantId = req.params.tenantId;
+    const admin = req.adminPayload;
+    const mode = req.body?.mode === "emergency" ? "emergency" : "approval";
+    const tenant = await getTenantDoc(tenantId).get();
+    if (!tenant.exists) return res.status(404).json({ success: false, error: "\u05D4\u05E2\u05E1\u05E7 \u05DC\u05D0 \u05E0\u05DE\u05E6\u05D0" });
+    const approval = tenant.data()?.supportAccess;
+    let reason = "";
+    if (mode === "emergency") reason = validateEmergencyReason(req.body?.reason);
+    else if (!supportApprovalState(approval).active) {
+      return res.status(403).json({ success: false, code: "PRIVACY_ACCESS_REQUIRED", error: "\u05D0\u05D9\u05DF \u05D0\u05D9\u05E9\u05D5\u05E8 \u05D2\u05D9\u05E9\u05EA \u05EA\u05DE\u05D9\u05DB\u05D4 \u05E4\u05E2\u05D9\u05DC \u05DE\u05D1\u05E2\u05DC \u05D4\u05E2\u05E1\u05E7. \u05D0\u05E4\u05E9\u05E8 \u05DC\u05D1\u05E7\u05E9 \u05D0\u05D9\u05E9\u05D5\u05E8 \u05D0\u05D5 \u05DC\u05D4\u05D9\u05DB\u05E0\u05E1 \u05D1\u05D2\u05D9\u05E9\u05EA \u05D7\u05D9\u05E8\u05D5\u05DD \u05E2\u05DD \u05E1\u05D9\u05D1\u05D4." });
+    }
+    const grantId = (0, import_node_crypto4.randomUUID)();
+    const expiresAt = grantExpiry(mode, approval);
+    await doc(db, "tenants", tenantId, "support_grants", grantId).set({
+      uid: admin.uid,
+      tenantId,
+      mode,
+      reason,
+      createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+      expiresAt
+    });
+    await writePrivacyAudit(privacyAuditEntry({ type: "super_admin_access", tenantId, actorUid: admin.uid, actorRole: "super_admin", mode, reason, meta: { expiresAt } }));
+    return res.json({ success: true, grantId, mode, expiresAt });
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err?.message || "\u05DB\u05E0\u05D9\u05E1\u05EA \u05D4\u05EA\u05DE\u05D9\u05DB\u05D4 \u05E0\u05DB\u05E9\u05DC\u05D4" });
+  }
+});
+app.get("/api/super-admin/privacy-audit", requireSuperAdmin, async (_req, res) => {
+  try {
+    const snap = await collection(db, "privacy_audit").get();
+    const audit = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 100);
+    return res.json({ success: true, audit });
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err?.message || "\u05DC\u05D0 \u05E0\u05D9\u05EA\u05DF \u05DC\u05D8\u05E2\u05D5\u05DF \u05D0\u05EA \u05D9\u05D5\u05DE\u05DF \u05D4\u05D1\u05D9\u05E7\u05D5\u05E8\u05EA" });
+  }
+});
 function safeSecretEquals(provided, expected) {
   const a = Buffer.from(provided, "utf8");
   const b = Buffer.from(expected, "utf8");
@@ -3746,8 +4074,10 @@ app.get("/api/tenants", requireSuperAdmin, async (_req, res) => {
           getTenantAppointmentsRef(tenant.id).count().get(),
           collection(db, "tenants", tenant.id, "customers").count().get()
         ]);
+        const { supportAccess: _supportAccess, ...tenantPublic } = tenant;
         return {
-          ...tenant,
+          ...tenantPublic,
+          ...publicSupportAccess(tenant),
           totalAppointments: Number(appointmentsAgg.data().count || 0),
           totalCustomers: Number(customersAgg.data().count || 0),
           totalRevenue: Number(tenant.totalRevenue || 0)
@@ -3755,7 +4085,8 @@ app.get("/api/tenants", requireSuperAdmin, async (_req, res) => {
       } catch (countErr) {
         if (isFirestoreQuotaError(countErr)) throw countErr;
         console.warn(`[Tenants API] count warning for ${tenant.id}:`, countErr?.message || countErr);
-        return { ...tenant, totalRevenue: Number(tenant.totalRevenue || 0) };
+        const { supportAccess: _supportAccess, ...tenantPublic } = tenant;
+        return { ...tenantPublic, ...publicSupportAccess(tenant), totalRevenue: Number(tenant.totalRevenue || 0) };
       }
     }));
     superAdminTenantsCache = { expiresAt: Date.now() + SUPER_ADMIN_CACHE_TTL_MS, tenants };
@@ -3982,9 +4313,10 @@ app.get("/api/super-admin/tenants/:tenantId", requireSuperAdmin, async (req, res
     ]);
     if (!tenantSnap.exists) return res.status(404).json({ success: false, error: "Tenant not found" });
     const adminIcon = await ensureTenantAdminIcon(tenantId);
+    const { supportAccess: _supportAccess, ...tenantData } = tenantSnap.data() || {};
     return res.json({
       success: true,
-      tenant: { id: tenantSnap.id, ...tenantSnap.data(), adminIcon },
+      tenant: { id: tenantSnap.id, ...tenantData, ...publicSupportAccess(tenantSnap.data()), adminIcon },
       config: configSnap.exists ? configSnap.data() : { services: [], scheduleSettings: {} }
     });
   } catch (err) {
@@ -4150,6 +4482,7 @@ app.delete("/api/super-admin/tenants/:tenantId", requireSuperAdmin, async (req, 
       await doc(db, "migration_receipts", hash(d.ref.path)).delete();
     }
     if (tenantId === PRIMARY_TENANT_ID) await doc(db, "migration_receipts", "alex_sms_settings").delete();
+    await writePrivacyAudit(privacyAuditEntry({ type: "tenant_deleted", tenantId, actorUid: req.adminPayload.uid, actorRole: "super_admin", mode: req.privacyAccess?.mode || null }));
     await db.recursiveDelete(ref);
     invalidateTenantCaches(tenantId);
     domainTenantCache.clear();

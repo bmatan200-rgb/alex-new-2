@@ -49,6 +49,7 @@ import {
   saveScheduleSettingsToFirestore,
   auth,
   signOut,
+  getSupportGrant,
 } from './lib/firebase';
 import { deduplicateAppointments, isAppointmentInPast } from './utils/dateUtils';
 import { TenantProvider, useTenant } from './context/TenantContext';
@@ -174,6 +175,13 @@ function AdminRouteView({
       </header>
 
       <main className="max-w-7xl mx-auto px-3 sm:px-6 py-6 sm:py-8">
+        {adminSession?.role === 'super_admin' && !getSupportGrant(tenantParam) && (
+          <div role="alert" className="mb-4 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900" dir="rtl">
+            <strong>פרטי הלקוחות מוסתרים.</strong> כמפעיל המערכת אפשר לראות את נתוני העסק רק
+            באישור גישת תמיכה מבעל העסק או בגישת חירום מתועדת.{' '}
+            <Link to="/super-admin" className="font-black underline">חזרה לסופר אדמין לכניסה מסודרת</Link>
+          </div>
+        )}
         <AdminAccountSettings key={adminSession?.uid} tenantId={tenantParam} />
         <AdminDashboard
           appointments={appointments}

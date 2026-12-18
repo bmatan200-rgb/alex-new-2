@@ -46,9 +46,9 @@ import {
   LogOut,
   UserCircle2,
 } from 'lucide-react';
-import { auth, signOut } from '../lib/firebase';
+import { auth, signOut, setSupportGrant, getSupportGrant, supportGrantHeaders } from '../lib/firebase';
 import { clearAdminSession } from '../utils/storage';
-import { Appointment, Service, TenantInfo, ScheduleSettings } from '../types';
+import { Appointment, Service, TenantInfo, ScheduleSettings, PrivacyAuditEntry } from '../types';
 import { formatILS } from '../utils/dateUtils';
 import { BUSINESS_ICON_CATEGORIES, BUSINESS_ICON_COLORS, BUSINESS_ICON_SYMBOLS, businessAdminIconId, businessAdminIconAssetUrl, businessAdminIconPreviewAsset, getBusinessAdminIconDetails } from '../utils/businessAdminIcons';
 
@@ -140,6 +140,14 @@ export const SuperAdminPage: React.FC = () => {
   const [lifecycleError,setLifecycleError]=useState('');
   const [lifecycleMessage,setLifecycleMessage]=useState('');
   const [activityTenantId,setActivityTenantId]=useState('');
+  // V58 privacy: entering a business's customer data needs owner approval or
+  // an emergency reason; the server issues a short-lived grant + audit entry.
+  const [pendingAccess,setPendingAccess]=useState<{tenant:TenantInfo;action:'enter'|'export'|'delete-export'|'reports';format?:'json'|'xlsx'|'pdf'}|null>(null);
+  const [emergencyReason,setEmergencyReason]=useState('');
+  const [accessError,setAccessError]=useState('');
+  const [accessBusy,setAccessBusy]=useState(false);
+  const [privacyAudit,setPrivacyAudit]=useState<PrivacyAuditEntry[]>([]);
+  const [reportsGrantTenant,setReportsGrantTenant]=useState('');
 
   const isPhoneMatch=!!tenantToDelete && verificationPhone.trim()===tenantToDelete.id && !!deletePassword && !!deleteExportId && backupSaved;
   const downloadFile=(name:string,text:string|Blob,type:string)=>{
@@ -168,7 +176,7 @@ export const SuperAdminPage: React.FC = () => {
     if(format==='pdf'&&!printTab){setBusyTenant('');setLifecycleError('יש לאפשר פתיחת חלון כדי להפיק PDF');return;}
     try {
       if(forDelete)await changeTenantStatus(t,true,deletePassword);
-      const response=await fetch(`/api/super-admin/tenants/${encodeURIComponent(t.id)}/export`,{method:'POST',headers:await authHeaders(true)});
+      const response=await fetch(`/api/super-admin/tenants/${encodeURIComponent(t.id)}/export`,{method:'POST',headers:{...(await authHeaders(true)),...supportGrantHeaders(t.id)}});
       const data=await response.json();if(!response.ok)throw new Error(data.error||'ההורדה נכשלה');
       const base=`${t.id}-full-backup-${new Date().toISOString().slice(0,10)}`;
       if(format==='json')downloadFile(base+'.json',JSON.stringify(data.backup,null,2),'application/json');
@@ -183,10 +191,32 @@ export const SuperAdminPage: React.FC = () => {
       if(forDelete){setDeleteExportId(data.exportId);setBackupSaved(false);await fetchTenants();}
     }catch(err:any){if(forDelete)setDeleteError(err.message);else setLifecycleError(err.message);}finally{setBusyTenant('');}
   };
-  const downloadAllCustomerCsv=async()=>{
-    setBusyTenant('all-customers');setLifecycleError('');
-    try{const response=await fetch('/api/super-admin/customers/export.csv',{headers:await authHeaders()});if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(data.error||'ייצוא הלקוחות נכשל');}downloadFile(`all-business-customers-${new Date().toISOString().slice(0,10)}.csv`,await response.blob(),'text/csv;charset=utf-8');}
-    catch(err:any){setLifecycleError(err.message||'ייצוא הלקוחות נכשל');}finally{setBusyTenant('');}
+  const requestAccess=(tenant:TenantInfo,action:'enter'|'export'|'delete-export'|'reports',format?:'json'|'xlsx'|'pdf')=>{
+    setEmergencyReason('');setAccessError('');setPendingAccess({tenant,action,format});
+  };
+  const confirmAccess=async()=>{
+    if(!pendingAccess||accessBusy)return;
+    const {tenant,action,format}=pendingAccess;
+    const mode=tenant.supportAccessActive?'approval':'emergency';
+    if(mode==='emergency'&&emergencyReason.trim().length<5){setAccessError('גישת חירום מחייבת סיבה כתובה (לפחות 5 תווים)');return;}
+    setAccessBusy(true);setAccessError('');
+    try{
+      const response=await fetch(`/api/super-admin/tenants/${encodeURIComponent(tenant.id)}/support-access/enter`,{method:'POST',headers:await authHeaders(true),body:JSON.stringify({mode,reason:emergencyReason.trim()})});
+      const data=await response.json();if(!response.ok)throw new Error(data.error||'כניסת התמיכה נכשלה');
+      setSupportGrant(tenant.id,data.grantId,data.expiresAt);
+      setPendingAccess(null);setEmergencyReason('');
+      if(action==='enter')navigate(`/admin/dashboard?tenant=${encodeURIComponent(tenant.tenantSlug||tenant.id)}`);
+      else if(action==='export')await downloadTenant(tenant,false,format||'json');
+      else if(action==='delete-export')await downloadTenant(tenant,true);
+      else if(action==='reports')setReportsGrantTenant(tenant.id);
+    }catch(err:any){setAccessError(err.message||'כניסת התמיכה נכשלה');}
+    finally{setAccessBusy(false);}
+  };
+  const loadPrivacyAudit=async()=>{
+    try{
+      const data=await readJson('/api/super-admin/privacy-audit',{headers:await authHeaders()});
+      if(Array.isArray(data.audit))setPrivacyAudit(data.audit);
+    }catch{/* audit panel stays empty on failure */}
   };
 
   const handleConfirmDelete = async () => {
@@ -562,13 +592,14 @@ export const SuperAdminPage: React.FC = () => {
               )}
             </div>
 
-            <Link
-              to={`/admin?tenant=${encodeURIComponent((tenants.find(t => t.isPrimary || t.id === 'alex_beauty')?.tenantSlug || tenants.find(t => t.isPrimary || t.id === 'alex_beauty')?.id || 'alex_beauty'))}`}
+            <button
+              type="button"
+              onClick={() => { const primary=tenants.find(t => t.isPrimary || t.id === 'alex_beauty'); if(primary)requestAccess(primary,'enter'); }}
               className="px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 active:bg-purple-700 text-white font-bold text-xs flex items-center gap-2 transition shadow-md shadow-purple-600/25 cursor-pointer"
             >
               <Building2 className="w-4 h-4" />
               <span>לוח ניהול {tenants.find(t => t.isPrimary || t.id === 'alex_beauty')?.name || 'Alex Beauty'}</span>
-            </Link>
+            </button>
 
             <Link
               to="/"
@@ -653,7 +684,7 @@ export const SuperAdminPage: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => { if(!activityTenantId&&tenants.length)setActivityTenantId(tenants[0].id); setActiveTab('reports'); }}
+              onClick={() => { if(!activityTenantId&&tenants.length)setActivityTenantId(tenants[0].id); setActiveTab('reports'); void loadPrivacyAudit(); }}
               className={`px-4 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center gap-2 transition cursor-pointer ${activeTab==='reports'?'bg-purple-600 text-white shadow-md shadow-purple-600/30':'bg-slate-900 text-slate-400 hover:text-white hover:bg-slate-800'}`}
             >
               <Calendar className="w-4 h-4" />
@@ -1221,20 +1252,32 @@ export const SuperAdminPage: React.FC = () => {
               <div className="relative flex-1 min-w-[240px]">
                 <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
-                  type="text"
+                  type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="חיפוש לפי שם סלון, בעלת עסק, טלפון, עיר, סלאג..."
-                  className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl pr-10 pl-4 py-2.5 text-xs sm:text-sm focus:outline-none focus:border-purple-500"
+                  aria-label="חיפוש עסקים לפי שם, בעלת עסק, טלפון, עיר או סלאג"
+                  className="w-full bg-slate-950 border border-slate-600 text-white placeholder:text-slate-400 rounded-xl pr-10 pl-10 py-2.5 min-h-[44px] text-sm focus:outline-none focus:border-purple-500"
                 />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="ניקוי החיפוש"
+                    className="absolute left-1 top-1/2 -translate-y-1/2 w-9 h-9 flex items-center justify-center rounded-full text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
               </div>
 
               <div className="flex items-center gap-2">
                 <Filter className="w-4 h-4 text-slate-400" />
                 <select
+                  aria-label="סינון עסקים לפי סטטוס"
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value as any)}
-                  className="bg-slate-950 border border-slate-700 text-slate-200 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-purple-500 font-bold"
+                  className="bg-slate-950 border border-slate-600 text-slate-100 rounded-xl px-3 py-2 min-h-[44px] text-sm focus:outline-none focus:border-purple-500 font-bold"
                 >
                   <option value="all">כל הסטטוסים ({tenants.length})</option>
                   <option value="active">פעיל בלבד</option>
@@ -1243,6 +1286,33 @@ export const SuperAdminPage: React.FC = () => {
                 </select>
               </div>
             </div>
+
+            <p aria-live="polite" className="text-xs text-slate-400 font-semibold px-1">
+              מוצגים {filteredTenants.length} מתוך {tenants.length} עסקים
+              {searchQuery ? ` עבור "${searchQuery}"` : ''}
+            </p>
+
+            {filteredTenants.length === 0 && !loading && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center space-y-3">
+                <p className="text-base font-black text-white">
+                  {tenants.length === 0 ? 'עדיין אין עסקים במערכת' : 'לא נמצאו עסקים מתאימים'}
+                </p>
+                <p className="text-sm text-slate-400">
+                  {tenants.length === 0
+                    ? 'אפשר ליצור עסק חדש מהלשונית "יצירת עסק".'
+                    : 'נסו חיפוש קצר יותר, או אפסו את החיפוש והסינון כדי לראות את כל העסקים.'}
+                </p>
+                {(searchQuery || statusFilter !== 'all') && (
+                  <button
+                    type="button"
+                    onClick={() => { setSearchQuery(''); setStatusFilter('all'); }}
+                    className="px-4 py-2 min-h-[40px] rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-sm font-bold cursor-pointer transition"
+                  >
+                    איפוס חיפוש וסינון
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Grid of Tenants */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1266,6 +1336,9 @@ export const SuperAdminPage: React.FC = () => {
                           </h3>
                           {t.status==='suspended' && <span className="text-xs text-amber-200 bg-amber-950 px-2 py-1 rounded-lg">העסק מושבת — הנתונים שמורים</span>}
                           {t.status==='deleting' && <span className="text-xs text-red-200 bg-red-950 px-2 py-1 rounded-lg">מחיקה לא הושלמה — יש לנסות שוב</span>}
+                          {t.supportAccessActive
+                            ? <span className="text-xs text-emerald-200 bg-emerald-950 px-2 py-1 rounded-lg">🛡️ תמיכה מאושרת עד {t.supportAccessExpiresAt?new Date(t.supportAccessExpiresAt).toLocaleString('he-IL',{dateStyle:'short',timeStyle:'short'}):''}</span>
+                            : <span className="text-xs text-slate-400 bg-slate-800 px-2 py-1 rounded-lg">אין אישור תמיכה</span>}
                           {t.id === 'alex_beauty' && (
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-purple-600 text-white">
                               ברירת מחדל 👑
@@ -1293,7 +1366,7 @@ export const SuperAdminPage: React.FC = () => {
                       </div>
                       <div className="flex items-center gap-1.5">
                         <Phone className="w-3.5 h-3.5 text-emerald-400" />
-                        <span dir="ltr">{t.phone}</span>
+                        <span dir="ltr" title="מספר מוסתר מטעמי פרטיות">{t.phone ? '•••' + String(t.phone).replace(/[^0-9]/g, '').slice(-4) : ''}</span>
                       </div>
                       <div className="flex items-center gap-1.5">
                         <MapPin className="w-3.5 h-3.5 text-amber-400" />
@@ -1329,13 +1402,13 @@ export const SuperAdminPage: React.FC = () => {
                         </button>
 
                         <button type="button" disabled={!!busyTenant || t.status==='deleting'} onClick={()=>toggleTenant(t)} className="px-3 py-1.5 bg-amber-950 text-amber-200 border border-amber-800 rounded-lg text-xs font-bold flex items-center gap-1 disabled:opacity-50"><Power className="w-3 h-3"/>{t.status==='suspended'?'הפעלת עסק מחדש':'השבתת עסק'}</button>
-                        <button type="button" disabled={!!busyTenant || t.status==='deleting'} onClick={()=>downloadTenant(t)} className="px-3 py-1.5 bg-emerald-950 text-emerald-200 border border-emerald-800 rounded-lg text-xs font-bold flex items-center gap-1 disabled:opacity-50"><Download className="w-3 h-3"/>{busyTenant===t.id?'מעבד…':'גיבוי עסק JSON'}</button>
-                        <button type="button" disabled={!!busyTenant || t.status==='deleting'} onClick={()=>downloadTenant(t,false,'xlsx')} className="px-3 py-1.5 bg-green-950 text-green-200 border border-green-800 rounded-lg text-xs font-bold flex items-center gap-1 disabled:opacity-50">Excel</button>
-                        <button type="button" disabled={!!busyTenant || t.status==='deleting'} onClick={()=>downloadTenant(t,false,'pdf')} className="px-3 py-1.5 bg-slate-800 text-slate-100 border border-slate-700 rounded-lg text-xs font-bold flex items-center gap-1 disabled:opacity-50">PDF עסק</button>
+                        <button type="button" disabled={!!busyTenant || t.status==='deleting'} onClick={()=>requestAccess(t,'export','json')} className="px-3 py-1.5 bg-emerald-950 text-emerald-200 border border-emerald-800 rounded-lg text-xs font-bold flex items-center gap-1 disabled:opacity-50"><Download className="w-3 h-3"/>{busyTenant===t.id?'מעבד…':'גיבוי עסק JSON'}</button>
+                        <button type="button" disabled={!!busyTenant || t.status==='deleting'} onClick={()=>requestAccess(t,'export','xlsx')} className="px-3 py-1.5 bg-green-950 text-green-200 border border-green-800 rounded-lg text-xs font-bold flex items-center gap-1 disabled:opacity-50">Excel</button>
+                        <button type="button" disabled={!!busyTenant || t.status==='deleting'} onClick={()=>requestAccess(t,'export','pdf')} className="px-3 py-1.5 bg-slate-800 text-slate-100 border border-slate-700 rounded-lg text-xs font-bold flex items-center gap-1 disabled:opacity-50">PDF עסק</button>
 
                         <button
                           type="button"
-                          onClick={() => navigate(`/admin/dashboard?tenant=${encodeURIComponent(tenantSlug)}`)}
+                          onClick={() => requestAccess(t,'enter')}
                           className="px-3 py-1.5 bg-purple-600 hover:bg-purple-500 text-white rounded-lg text-xs font-bold flex items-center gap-1 transition shadow-xs cursor-pointer active:scale-95"
                           title={`פתיחת אדמין של ${t.name}`}
                         >
@@ -1369,17 +1442,41 @@ export const SuperAdminPage: React.FC = () => {
         )}
 
         {activeTab==='reports'&&<section className="bg-slate-900 border border-slate-800 rounded-3xl p-6 space-y-5" dir="rtl">
-          <h2 className="text-xl font-black text-white">דוחות פעילות</h2>
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-700 bg-slate-950 p-4">
-            <div><h3 className="font-bold text-white">ייצוא לקוחות מכל העסקים</h3><p className="mt-1 text-xs text-slate-400">קובץ CSV אחד עם שם העסק, פרטי הלקוח והערות שנשמרו.</p></div>
-            <button type="button" disabled={!!busyTenant} onClick={downloadAllCustomerCsv} className="rounded-xl bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50">{busyTenant==='all-customers'?'מייצא…':'הורדת כל הלקוחות — CSV'}</button>
+          <h2 className="text-xl font-black text-white">דוחות פעילות ופרטיות</h2>
+          <div className="rounded-2xl border border-slate-700 bg-slate-950 p-4">
+            <h3 className="font-bold text-white">פרטי לקוחות נשארים אצל בעלי העסקים</h3>
+            <p className="mt-1 text-xs text-slate-400 leading-relaxed">ייצוא לקוחות מכל העסקים הוסר. דוח פעילות של עסק מסוים דורש אישור גישת תמיכה מבעל העסק או גישת חירום עם סיבה, וכל כניסה נרשמת ביומן הביקורת.</p>
           </div>
           <label className="block text-sm font-bold text-slate-300">עסק
-            <select value={activityTenantId} onChange={e=>setActivityTenantId(e.target.value)} className="mt-2 w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white">
-              <option value="">בחר עסק</option>{tenants.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}
+            <select value={activityTenantId} onChange={e=>{setActivityTenantId(e.target.value);setReportsGrantTenant('');}} className="mt-2 w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white">
+              <option value="">בחר עסק</option>{tenants.map(t=><option key={t.id} value={t.id}>{t.name}{t.supportAccessActive?' · תמיכה מאושרת':''}</option>)}
             </select>
           </label>
-          {activityTenantId&&<div key={activityTenantId}><CalendarExports tenantId={activityTenantId}/></div>}
+          {activityTenantId&&reportsGrantTenant!==activityTenantId&&!getSupportGrant(activityTenantId)&&(
+            <button type="button" onClick={()=>{const t=tenants.find(x=>x.id===activityTenantId);if(t)requestAccess(t,'reports');}} className="rounded-xl bg-purple-600 hover:bg-purple-500 px-4 py-2.5 text-sm font-bold text-white cursor-pointer">
+              כניסת תמיכה לדוחות העסק
+            </button>
+          )}
+          {activityTenantId&&(reportsGrantTenant===activityTenantId||getSupportGrant(activityTenantId))&&<div key={activityTenantId}><CalendarExports tenantId={activityTenantId}/></div>}
+          <div className="rounded-2xl border border-slate-700 bg-slate-950 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="font-bold text-white">יומן ביקורת פרטיות</h3>
+              <button type="button" onClick={()=>void loadPrivacyAudit()} className="text-xs font-bold text-purple-300 hover:text-purple-200 cursor-pointer">רענון</button>
+            </div>
+            {privacyAudit.length===0?<p className="text-xs text-slate-400">אין עדיין רשומות ביומן.</p>:(
+              <ul className="divide-y divide-slate-800">
+                {privacyAudit.map(entry=>(
+                  <li key={entry.id} className="py-2.5 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-slate-100">{({support_approved:'אושרה גישת תמיכה',support_revoked:'בוטלה גישת תמיכה',super_admin_access:'כניסת תמיכה לעסק',tenant_export:'ייצוא נתוני עסק',calendar_export:'ייצוא יומן',activity_clear:'ניקוי פעילות עסק',customer_erased:'מחיקת פרטי לקוח',retention_anonymize:'אנונימיזציית תורים ישנים'} as Record<string,string>)[entry.type]||entry.type} · {tenants.find(t=>t.id===entry.tenantId)?.name||entry.tenantId}</span>
+                      <span className="text-xs text-slate-500">{new Date(entry.at).toLocaleString('he-IL',{dateStyle:'short',timeStyle:'short'})}</span>
+                    </div>
+                    <p className="text-xs text-slate-400 mt-0.5">{entry.actorRole==='super_admin'?'מפעיל המערכת':'בעל העסק'}{entry.mode==='approval'?' · באישור תמיכה':entry.mode==='emergency'?' · גישת חירום':''}{entry.reason?` · סיבה: ${entry.reason}`:''}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </section>}
 
         {/* TAB 3: SYSTEM ARCHITECTURE */}
@@ -1431,6 +1528,50 @@ export const SuperAdminPage: React.FC = () => {
           <div className="flex gap-3"><button type="button" disabled={!!busyTenant} onClick={()=>setTenantToStatusChange(null)} className="flex-1 rounded-xl bg-slate-800 p-3 text-sm font-bold text-slate-200 disabled:opacity-50">ביטול</button><button type="button" disabled={!statusPassword||!!busyTenant||statusConfirmation.trim()!==tenantToStatusChange.id} onClick={confirmStatusChange} className="flex-1 rounded-xl bg-amber-700 p-3 text-sm font-black text-white disabled:opacity-50">{busyTenant===tenantToStatusChange.id?'מאמת…':'אימות וביצוע'}</button></div>
         </div>
       </div>}
+
+      {/* V58 privacy: support-access dialog before entering a business */}
+      {pendingAccess && (
+        <div className="fixed inset-0 z-[60] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-3xl border border-purple-700 bg-slate-900 p-6 text-right shadow-2xl space-y-4" dir="rtl" role="dialog" aria-modal="true" aria-label="כניסת תמיכה לעסק">
+            <div className="flex items-center gap-3">
+              <div className="rounded-xl bg-purple-950 p-3 text-purple-300"><ShieldCheck className="h-5 w-5"/></div>
+              <div>
+                <h3 className="text-lg font-black text-white">כניסה לנתוני {pendingAccess.tenant.name}</h3>
+                <p className="text-xs text-slate-400">פרטי הלקוחות שייכים לבעל העסק; כל כניסה נרשמת ביומן הביקורת וגלוייה לו.</p>
+              </div>
+            </div>
+            {pendingAccess.tenant.supportAccessActive ? (
+              <p className="rounded-xl border border-emerald-700 bg-emerald-950 p-3 text-sm text-emerald-200">
+                בעל העסק אישר גישת תמיכה עד {pendingAccess.tenant.supportAccessExpiresAt?new Date(pendingAccess.tenant.supportAccessExpiresAt).toLocaleString('he-IL',{dateStyle:'short',timeStyle:'short'}):''}. הכניסה תתועד.
+              </p>
+            ) : (
+              <>
+                <p className="rounded-xl border border-amber-700 bg-amber-950 p-3 text-sm text-amber-200">
+                  אין אישור גישת תמיכה פעיל מבעל העסק. אפשר לבקש ממנו לאשר מהלוח שלו, או להיכנס בגישת חירום עם סיבה כתובה שתירשם ביומן ותוצג לבעל העסק.
+                </p>
+                <label className="block text-sm font-bold text-slate-200">
+                  סיבת גישת החירום
+                  <textarea
+                    value={emergencyReason}
+                    onChange={e=>setEmergencyReason(e.target.value)}
+                    rows={3}
+                    maxLength={500}
+                    placeholder="למשל: בעל העסק ביקש בטלפון לתקן תור תקוע"
+                    className="mt-2 w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-white text-sm"
+                  />
+                </label>
+              </>
+            )}
+            {accessError&&<div role="alert" className="rounded-xl border border-red-700 bg-red-950 p-3 text-sm text-red-200">{accessError}</div>}
+            <div className="flex gap-3">
+              <button type="button" disabled={accessBusy} onClick={()=>setPendingAccess(null)} className="flex-1 min-h-[44px] rounded-xl bg-slate-800 p-3 text-sm font-bold text-slate-200 disabled:opacity-50 cursor-pointer">ביטול</button>
+              <button type="button" disabled={accessBusy||(!pendingAccess.tenant.supportAccessActive&&emergencyReason.trim().length<5)} onClick={()=>void confirmAccess()} className="flex-1 min-h-[44px] rounded-xl bg-purple-600 hover:bg-purple-500 p-3 text-sm font-black text-white disabled:opacity-50 cursor-pointer">
+                {accessBusy?'נכנס…':pendingAccess.tenant.supportAccessActive?'כניסה באישור בעל העסק':'כניסת חירום מתועדת'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* CONFIRMATION MODAL FOR TENANT DELETION (Requirements 3, 4, 5, 6) */}
       {tenantToDelete && (
@@ -1488,7 +1629,7 @@ export const SuperAdminPage: React.FC = () => {
 
             <div className="space-y-3">
               <p className="text-sm text-slate-300">אין ארכיון פנימי. הגיבוי יישמר אצלך בלבד. להחזרה קלה בעתיד השתמש בהשבתה. המחיקה מסירה גם את חשבון בעל העסק.</p>
-              {tenantToDelete.status!=='deleting' && <button type="button" disabled={!!busyTenant||isDeleting||!deletePassword} onClick={()=>downloadTenant(tenantToDelete,true)} className="w-full bg-emerald-800 rounded-xl p-3 text-white disabled:opacity-50">{busyTenant?'מאמת ומייצא…':'1. אימות סיסמה, השבתה והורדת גיבוי'}</button>}
+              {tenantToDelete.status!=='deleting' && <button type="button" disabled={!!busyTenant||isDeleting||!deletePassword} onClick={()=>requestAccess(tenantToDelete,'delete-export')} className="w-full bg-emerald-800 rounded-xl p-3 text-white disabled:opacity-50">{busyTenant?'מאמת ומייצא…':'1. אימות סיסמה, השבתה והורדת גיבוי'}</button>}
               {!!deleteExportId && <label className="flex gap-2 text-sm text-slate-200"><input type="checkbox" checked={backupSaved} onChange={e=>setBackupSaved(e.target.checked)}/>שמרתי את קובצי הגיבוי במכשיר</label>}
               <label className="block text-sm text-slate-200">הקלד את מזהה העסק לאישור: <b dir="ltr">{tenantToDelete.id}</b>
               <input value={verificationPhone} onChange={e=>setVerificationPhone(e.target.value)} dir="ltr" className="mt-2 w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-white"/></label>

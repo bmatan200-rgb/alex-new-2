@@ -54,7 +54,7 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={onLogout}
-              className="text-purple-300 hover:text-white text-[10px] flex items-center gap-0.5 underline cursor-pointer"
+              className="text-purple-200 hover:text-white text-xs font-bold flex items-center gap-1 underline underline-offset-2 cursor-pointer px-1 py-1"
               title="החלפת משתמש / התנתקות"
             >
               <LogOut className="w-2.5 h-2.5" />
@@ -65,7 +65,7 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             type="button"
             onClick={() => onOpenAuthModal?.('customer')}
-            className="text-purple-300 hover:text-white text-[10px] font-bold underline cursor-pointer"
+            className="text-purple-200 hover:text-white text-xs font-bold underline underline-offset-2 cursor-pointer px-1 py-1"
           >
             רישום / כניסה
           </button>
@@ -75,9 +75,11 @@ export const Header: React.FC<HeaderProps> = ({
       <div className="max-w-4xl mx-auto px-4 sm:px-6 py-3.5">
         <div className="flex items-center justify-between gap-3">
           {/* Logo & Brand */}
-          <div
+          <button
+            type="button"
             onClick={() => onSelectTab?.('booking')}
-            className="flex items-center gap-3.5 cursor-pointer select-none group"
+            aria-label={`${tenant.name} — חזרה למסך קביעת התור`}
+            className="flex items-center gap-3.5 cursor-pointer select-none group text-right rounded-2xl"
           >
             {/* Large, Elegant Salon Logo */}
             {businessIcon && <div
@@ -102,7 +104,7 @@ export const Header: React.FC<HeaderProps> = ({
                 {tenant.tagline || salonInfo.tagline}
               </p>
             </div>
-          </div>
+          </button>
 
           {/* Action Buttons */}
           <div className="flex items-center gap-2">

@@ -1,15 +1,17 @@
 {
   "name": "alex-multi-tenant",
-  "version": "56.0.0",
+  "version": "58.0.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "tsx server.ts",
     "start": "node dist/server.cjs",
     "build": "vite build --emptyOutDir false && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs && node scripts/verify-dist.mjs",
     "lint": "tsc --noEmit",
-    "test": "node --import tsx --test tests/account-security.test.ts tests/appointment-routes.test.ts tests/business-admin-icons.test.ts tests/business-export.test.ts tests/calendar-blocks.test.ts tests/core.test.ts tests/firestore-client-access.test.ts tests/platform-domains.test.ts tests/pwa.test.ts tests/read-request.test.ts tests/reminder-scheduler.test.ts tests/report-files.test.ts tests/session-isolation.test.ts tests/sms-delivery-policy.test.ts tests/sms-delivery-tracker.test.ts tests/sms-provider.test.ts tests/activity-export.test.mjs",
+    "test": "node --import tsx --test tests/account-security.test.ts tests/privacy.test.ts tests/privacy-routes.test.ts tests/appointment-routes.test.ts tests/business-admin-icons.test.ts tests/business-export.test.ts tests/calendar-blocks.test.ts tests/core.test.ts tests/firestore-client-access.test.ts tests/platform-domains.test.ts tests/pwa.test.ts tests/read-request.test.ts tests/reminder-scheduler.test.ts tests/report-files.test.ts tests/session-isolation.test.ts tests/sms-delivery-policy.test.ts tests/sms-delivery-tracker.test.ts tests/sms-provider.test.ts tests/activity-export.test.mjs",
     "test:integration": "firebase emulators:exec --project gen-lang-client-0382531831 --only auth,firestore \"node --import tsx --test tests/integration.test.ts\"",
     "verify:dist": "node scripts/verify-dist.mjs"
   },

@@ -11,6 +11,7 @@ import { publicBusyAppointment } from './src/utils/calendarBlocks';
 import { scheduledRetryAt } from './server/smsDeliveryPolicy';
 import { DurableReminderScheduler, schedulePatch, scheduleId, SCHEDULE_COLLECTION, claimScheduledMessage, beginScheduledSend, MAX_MESSAGE_ATTEMPTS, SmsPacer, runBounded } from './server/reminderScheduler';
 import { buildPwaManifest, type PwaRole } from './src/utils/pwa';
+import { supportApprovalState, clampApprovalHours, validateEmergencyReason, decideSuperAdminAccess, grantExpiry, anonymizedAppointmentPatch, anonymizeAuditSnapshot, isFutureActiveAppointment, retentionCutoffDate, privacyAuditEntry } from './server/privacy';
 import { BUSINESS_ADMIN_ICON_IDS, businessAdminIconSvg, isBusinessAdminIconId, isBusinessAdminRasterIcon, getBusinessAdminIconDetails } from './src/utils/businessAdminIcons';
 import 'dotenv/config';
 import { randomBytes, randomUUID, randomInt, timingSafeEqual } from 'node:crypto';
@@ -362,7 +363,7 @@ async function cancelBooking(req: Request, res: Response) {
     const {appointmentId, accessToken} = req.body;
     if (!validId(appointmentId)) return res.status(400).json({success:false,error:'Invalid appointment ID'});
     const admin = (req as any).adminPayload || await optionalAdmin(req);
-    const allowed = admin && authorizeTenant(admin,[tenantId],tenantId) === tenantId;
+    const allowed = admin ? await adminCanManageTenant(req, admin, tenantId) : false;
     const customer=await verifiedCustomer(req);
     await activeTenant(tenantId);
     await db.runTransaction(async tx => {
@@ -394,7 +395,7 @@ app.post('/api/appointments/list',async(req,res)=>{
     const tenantId=req.tenantId!;
     const tenant=await activeTenant(tenantId);
     const admin=await optionalAdmin(req);
-    const canRead=!!(admin && authorizeTenant(admin,[tenantId],tenantId)===tenantId);
+    const canRead=admin ? await adminCanManageTenant(req, admin, tenantId) : false;
     const capabilities=req.body?.capabilities || {};
     const customer=await verifiedCustomer(req);
     const legacyRows:any[]=[];
@@ -426,7 +427,7 @@ app.post('/api/appointments/book',async(req,res)=>{
     if(isDispatchRateLimited('book:'+req.ip)) {recordBookingTiming();return res.status(429).json({success:false,error:'יש להמתין לפני קביעת תור נוסף'});}
     const tenantId=req.tenantId!;
     const admin=await optionalAdmin(req);
-    const canManage=!!(admin && authorizeTenant(admin,[tenantId],tenantId)===tenantId);
+    const canManage=admin ? await adminCanManageTenant(req, admin, tenantId) : false;
     const a=req.body?.appointment || {};
     const block=canManage && a.customer_phone==='חסימת יומן';
     if(!block) validateBookingDetails(a);
@@ -596,6 +597,7 @@ async function exportCalendar(req:Request,res:Response) {
     if(forReset) await recentPasswordAuth(req);
     const tenantId=forReset?String(req.body?.tenantId||'').trim():req.tenantId!;
     if(!validId(tenantId)) throw new Error('יש לבחור עסק תקין');
+    if(forReset) await assertSuperAdminPrivacyAccess(req, tenantId);
     const tenant=await getTenantDoc(tenantId).get();
     if(!tenant.exists) throw new Error('העסק לא נמצא');
     const revision=Number(tenant.data()?.calendarRevision||0);
@@ -613,8 +615,9 @@ async function exportCalendar(req:Request,res:Response) {
     if(!forReset) return res.json({success:true,backup});
     const digest=hash(JSON.stringify(backup));
     await doc(db,'tenants',tenantId,'calendar_exports',exportId).create({revision,digest,uid:(req as any).adminPayload.uid,createdAt:Date.now(),used:false,count:appointments.length});
+    await writePrivacyAudit(privacyAuditEntry({type:'calendar_export',tenantId,actorUid:(req as any).adminPayload.uid,actorRole:'super_admin',mode:(req as any).privacyAccess?.mode,meta:{count:appointments.length}}));
     res.json({success:true,exportId,digest,backup});
-  }catch(err:any){res.status(400).json({success:false,error:err.message});}
+  }catch(err:any){res.status(err?.code==='PRIVACY_ACCESS_REQUIRED'?403:400).json({success:false,code:err?.code,error:err.message});}
 }
 app.post('/api/admin/calendar/export',requireAdmin,exportCalendar);
 app.post('/api/super-admin/calendar/export',requireSuperAdmin,exportCalendar);
@@ -666,22 +669,11 @@ app.post('/api/admin/business-export',requireAdmin,async(req,res)=>{
 });
 
 function csvValue(value:any){let text=String(value??'');if(/^[\s]*[=+@-]/.test(text))text="'"+text;return '"'+text.replace(/"/g,'""')+'"';}
+// V58 privacy: exporting every business's customers in one file was removed.
+// Customer lists belong to each business owner; the operator has no routine
+// need for a cross-tenant customer dump.
 app.get('/api/super-admin/customers/export.csv',requireSuperAdmin,async(_req,res)=>{
-  try {
-    const tenants=await collection(db,'tenants').get(),usable=tenants.docs.filter((d:any)=>!['deleted','deleting'].includes(d.data()?.status));
-    const rows:any[][]=[['מזהה עסק','שם עסק','שם לקוח/ה','טלפון','הערות','נוצר בתאריך','כניסה אחרונה','מספר תורים','תור אחרון']];
-    await runBounded(usable,8,async(t:any)=>{
-      const tenantData=t.data(),[customers,appointments]=await Promise.all([collection(db,'tenants',t.id,'customers').get(),getTenantAppointmentsRef(t.id).get()]);
-      const byPhone=new Map<string,any>();
-      for(const a of appointments.docs){const data=a.data(),phone=normalizePhone(data.customer_phone);if(!phone||['חסימת יומן','שריון יזום'].includes(data.customer_phone))continue;const prior=byPhone.get(phone)||{count:0,lastDate:'',name:data.customer_name||''};if(data.status!=='cancelled')prior.count++;if(data.appointment_date>prior.lastDate)prior.lastDate=data.appointment_date;byPhone.set(phone,prior);}
-      const customerMap=new Map<string,any>();
-      for(const c of customers.docs){const data=c.data(),phone=normalizePhone(data.phone)||c.id.replace('cust_',''),activity=byPhone.get(phone);customerMap.set(phone,{full_name:data.full_name||activity?.name||'',phone:data.phone||phone,notes:data.notes||'',created_at:data.created_at||'',last_login_at:data.last_login_at||'',count:activity?.count||0,lastDate:activity?.lastDate||''});}
-      for(const [phone,activity] of byPhone)if(!customerMap.has(phone))customerMap.set(phone,{full_name:activity.name,phone,notes:'',created_at:'',last_login_at:'',count:activity.count,lastDate:activity.lastDate});
-      for(const c of customerMap.values())rows.push([t.id,tenantData.name||t.id,c.full_name,c.phone,c.notes,c.created_at,c.last_login_at,c.count,c.lastDate]);
-    });
-    const body='\uFEFF'+rows.map(row=>row.map(csvValue).join(',')).join('\r\n');
-    res.setHeader('Cache-Control','no-store');res.setHeader('Content-Type','text/csv; charset=utf-8');res.setHeader('Content-Disposition','attachment; filename="all-business-customers.csv"');res.send(body);
-  }catch(err:any){const quota=noteFirestoreQuota(err,'Super Admin all-customer export');res.status(quota?503:500).json({success:false,error:quota?'מכסת מסד הנתונים מלאה זמנית':'ייצוא הלקוחות נכשל'});}
+  return res.status(410).json({success:false,code:'PRIVACY_EXPORT_REMOVED',error:'ייצוא לקוחות מכל העסקים הוסר מטעמי פרטיות. כל בעל עסק יכול לייצא את לקוחותיו מהלוח שלו.'});
 });
 
 // V52: bounded parallel traversal and batched document reads for full exports.
@@ -705,7 +697,9 @@ async function legacyBusinessRows(tenantId:string,read:(operation:()=>Promise<an
 }
 app.post('/api/super-admin/tenants/:tenantId/export',requireSuperAdmin,async(req,res)=>{
   try {
-    const tenantId=req.params.tenantId, ref=getTenantDoc(tenantId),tenant=await ref.get();
+    const tenantId=req.params.tenantId;
+    await assertSuperAdminPrivacyAccess(req, tenantId);
+    const ref=getTenantDoc(tenantId),tenant=await ref.get();
     if(!tenant.exists)return res.status(404).json({success:false,error:'העסק לא נמצא'});
     if(tenant.data()?.status==='deleting'||tenant.data()?.dataCleanupPending)throw new Error('מחיקה או ניקוי כבר החלו; יש להשלים את הפעולה לפני ייצוא חדש');
     const exporter=createBusinessTreeExporter(db),related:any={};
@@ -729,8 +723,9 @@ app.post('/api/super-admin/tenants/:tenantId/export',requireSuperAdmin,async(req
     // Small receipt only; the backup itself is downloaded, never stored internally.
     const exportId=randomUUID();
     await ref.collection('lifecycle_exports').doc(exportId).create({uid:(req as any).adminPayload.uid,createdAt:Date.now(),tenantId,stateUpdatedAt:tenant.data()?.updatedAt||null,calendarRevision:Number(tenant.data()?.calendarRevision||0),purpose:req.body?.purpose==='cleanup'?'cleanup':'backup'});
+    await writePrivacyAudit(privacyAuditEntry({type:'tenant_export',tenantId,actorUid:(req as any).adminPayload.uid,actorRole:'super_admin',mode:(req as any).privacyAccess?.mode,meta:{purpose:req.body?.purpose==='cleanup'?'cleanup':'backup'}}));
     res.setHeader('Cache-Control','no-store');res.json({success:true,backup,exportId});
-  }catch(err:any){res.status(400).json({success:false,error:err.message});}
+  }catch(err:any){res.status(err?.code==='PRIVACY_ACCESS_REQUIRED'?403:400).json({success:false,code:err?.code,error:err.message});}
 });
 app.post('/api/super-admin/tenants/:tenantId/status',requireSuperAdmin,async(req,res)=>{
   try {
@@ -760,6 +755,7 @@ app.post('/api/super-admin/tenants/:tenantId/activity/clear',requireSuperAdmin,a
   let started=false;
   try{
     await recentPasswordAuth(req);
+    await assertSuperAdminPrivacyAccess(req, tenantId);
     if(req.body?.confirmation!==tenantId||req.body?.downloadConfirmed!==true)throw new Error('נדרש לשמור גיבוי ולהקליד את מזהה העסק לאישור');
     await db.runTransaction(async tx=>{
       const current=await tx.get(ref),data=current.data();
@@ -779,7 +775,7 @@ app.post('/api/super-admin/tenants/:tenantId/activity/clear',requireSuperAdmin,a
     const [locks,jobs]=await Promise.all([ref.collection('reminder_locks').get(),collection(db,DELIVERY_JOBS).where('tenantId','==',tenantId).get()]);
     const inFlight=locks.docs.some(d=>{const v=d.data();return (['prepared','sending'].includes(v.status)&&Number(v.leaseUntil)>Date.now())||(v.status==='in_progress'&&Date.parse(v.claimedAt)>Date.now()-120_000);})||jobs.docs.some(d=>d.data().token&&Number(d.data().nextCheckAt)>Date.now());
     if(inFlight)throw new Error('יש הודעת SMS בתהליך שליחה או בדיקת מסירה. יש להמתין שתי דקות ולנסות שוב');
-    const activityCollections=['appointments','customers','sms_logs','whatsapp_logs','reminder_locks','booking_days','customer_access','customer_recovery','calendar_resets','calendar_exports','lifecycle_exports'];
+    const activityCollections=['appointments','customers','sms_logs','whatsapp_logs','reminder_locks','booking_days','customer_access','customer_recovery','calendar_resets','calendar_exports','lifecycle_exports','support_grants'];
     await runBounded(activityCollections,3,async name=>{await db.recursiveDelete(ref.collection(name));});
     for(const name of [DELIVERY_JOBS,'sms_logs','reminder_locks','super_admin_data_wipe_exports']){
       const rows=await collection(db,name).where('tenantId','==',tenantId).get();
@@ -818,6 +814,7 @@ app.post('/api/super-admin/tenants/:tenantId/activity/clear',requireSuperAdmin,a
       tx.update(ref,{dataCleanupPending:false,dataCleanupToken:null,dataCleanupLeaseUntil:0,lastDataCleanupAt:new Date().toISOString(),calendarGeneration:randomUUID(),calendarResetAt:null,calendarRevision:Number(current.data()?.calendarRevision||0)+1,totalAppointments:0,totalCustomers:0,totalRevenue:0,updatedAt:new Date().toISOString()});
     });
     recentSmsLogs=recentSmsLogs.filter((entry:any)=>entry.tenantId!==tenantId);
+    await writePrivacyAudit(privacyAuditEntry({type:'activity_clear',tenantId,actorUid:(req as any).adminPayload.uid,actorRole:'super_admin',mode:(req as any).privacyAccess?.mode}));
     invalidateTenantCaches(tenantId);res.json({success:true,status:'suspended'});
   }catch(err:any){
     if(started)await db.runTransaction(async tx=>{const current=await tx.get(ref);if(current.data()?.dataCleanupToken===token)tx.update(ref,{dataCleanupLeaseUntil:0});}).catch(()=>{});
@@ -876,8 +873,13 @@ app.post('/api/admin/settings/schedule', requireAdmin, async (req, res) => {
 // ----------------------------------------------------
 // One-time legacy data migration (old global collections -> primary tenant)
 // ----------------------------------------------------
-app.post('/api/admin/migrate-legacy-alex', requireSuperAdmin, async (_req, res, next) => {
-  try { await ensurePrimaryTenant(); res.json({success:true,message:'Migration completed; source data preserved'}); } catch(err){next(err);}
+app.post('/api/admin/migrate-legacy-alex', requireSuperAdmin, async (req, res, next) => {
+  try {
+    await assertSuperAdminPrivacyAccess(req, PRIMARY_TENANT_ID);
+    await ensurePrimaryTenant();
+    await writePrivacyAudit(privacyAuditEntry({type:'legacy_migration',tenantId:PRIMARY_TENANT_ID,actorUid:(req as any).adminPayload.uid,actorRole:'super_admin',mode:(req as any).privacyAccess?.mode}));
+    res.json({success:true,message:'Migration completed; source data preserved'});
+  } catch(err:any){ if(err?.code==='PRIVACY_ACCESS_REQUIRED')return res.status(403).json({success:false,code:err.code,error:err.message}); next(err); }
 });
 
 // ----------------------------------------------------
@@ -1016,20 +1018,114 @@ app.get('/api/admin/customers', requireAdmin, async (req: Request, res: Response
 });
 
 /**
- * מחיקת לקוח על ידי מנהלת מחוברת בלבד
+ * V58 privacy: erase a customer everywhere their identifying details live —
+ * customer card, appointments (future ones are cancelled), appointment audit
+ * snapshots, SMS logs, delivery jobs, reminder locks and access tokens.
+ * Business history (service/date/price/status) stays, without identity.
+ * Available to the business owner directly; Super Admin needs a support grant
+ * (enforced by requireAdmin).
  */
-app.delete('/api/admin/customers/:id', requireAdmin, async (req: Request, res: Response) => {
+async function anonymizeAppointmentDocs(docs: any[], nowIso: string, cancelFuture: boolean) {
+  const clock = israelClock();
+  let futureCancelled = 0;
+  await runBounded(docs, 10, async (d: any) => {
+    const data = d.data() || {};
+    const future = cancelFuture && isFutureActiveAppointment(data, clock);
+    if (future) futureCancelled++;
+    await d.ref.update({
+      ...anonymizedAppointmentPatch(nowIso),
+      ...(future ? { status: 'cancelled', cancelledAt: nowIso, cancelledBy: 'admin', cancellationReason: 'מחיקת פרטי לקוח' } : {}),
+    });
+    const audit = await d.ref.collection('audit').get();
+    await runBounded(audit.docs, 10, async (event: any) => {
+      const e = event.data() || {};
+      await event.ref.update({
+        ...(e.before ? { before: anonymizeAuditSnapshot(e.before) } : {}),
+        ...(e.after ? { after: anonymizeAuditSnapshot(e.after) } : {}),
+        ...(e.reason ? { reason: '' } : {}),
+      });
+    });
+  });
+  return futureCancelled;
+}
+
+async function eraseCustomer(req: Request, res: Response) {
   try {
-    const { id } = req.params;
-    const tenantId = String(req.query?.tenant || req.tenantId || 'alex_beauty');
-    if (!id) return res.status(400).json({ success: false, error: 'Missing customer id' });
-    await deleteDoc(doc(db, 'tenants', tenantId, 'customers', id));
-    superAdminTenantsCache = null;
-    return res.json({ success: true });
+    const tenantId = req.tenantId!;
+    const id = String(req.params.id || '');
+    if (!validId(id)) return res.status(400).json({ success: false, error: 'מזהה לקוח לא תקין' });
+    const customerRef = doc(db, 'tenants', tenantId, 'customers', id);
+    const customerSnap = await customerRef.get();
+    const phone = phoneDigits(customerSnap.data()?.phone) || phoneDigits(id.replace(/^cust_/, '')) || phoneDigits(req.body?.phone);
+    if (!customerSnap.exists && !phone) return res.status(404).json({ success: false, error: 'הלקוח לא נמצא' });
+    const nowIso = new Date().toISOString();
+    const admin = (req as any).adminPayload;
+
+    const [appointmentsSnap, customersSnap, smsLogsSnap, accessSnap, locksSnap, jobsSnap] = await Promise.all([
+      getTenantAppointmentsRef(tenantId).get(),
+      collection(db, 'tenants', tenantId, 'customers').get(),
+      collection(db, 'tenants', tenantId, 'sms_logs').get(),
+      phone ? collection(db, 'tenants', tenantId, 'customer_access').where('phone', '==', phone).get() : Promise.resolve({ docs: [] as any[] }),
+      collection(db, 'tenants', tenantId, 'reminder_locks').get(),
+      collection(db, DELIVERY_JOBS).where('tenantId', '==', tenantId).get(),
+    ]);
+    const matchesPhone = (value: unknown) => !!phone && phoneDigits(value) === phone;
+    const appointmentDocs = appointmentsSnap.docs.filter((d: any) => matchesPhone(d.data()?.customer_phone) || (phone && d.data()?.customer_phone_normalized === phone));
+    const futureCancelled = await anonymizeAppointmentDocs(appointmentDocs, nowIso, true);
+
+    // Legacy top-level rows (primary tenant / tagged rows) can still surface
+    // in exports, so erase the same identity there too.
+    let legacyAnonymized = 0;
+    if (phone) {
+      const [legacyAppointments, legacyCustomers] = await Promise.all([collection(db, 'appointments').get(), collection(db, 'customers').get()]);
+      const owned = (d: any) => d.data()?.tenantId === tenantId || (tenantId === PRIMARY_TENANT_ID && !d.data()?.tenantId);
+      const legacyDocs = legacyAppointments.docs.filter((d: any) => owned(d) && matchesPhone(d.data()?.customer_phone));
+      legacyAnonymized = legacyDocs.length;
+      await anonymizeAppointmentDocs(legacyDocs, nowIso, true);
+      await runBounded(legacyCustomers.docs.filter((d: any) => owned(d) && matchesPhone(d.data()?.phone)), 10, async (d: any) => { await d.ref.delete(); });
+    }
+
+    await runBounded(customersSnap.docs.filter((d: any) => d.id === id || matchesPhone(d.data()?.phone)), 10, async (d: any) => { await d.ref.delete(); });
+    if (customerSnap.exists) await customerRef.delete().catch(() => {});
+    await runBounded(smsLogsSnap.docs.filter((d: any) => matchesPhone(d.data()?.recipientPhone)), 10, async (d: any) => { await d.ref.delete(); });
+    await runBounded(accessSnap.docs, 10, async (d: any) => { await d.ref.delete(); });
+    if (phone) await doc(db, 'tenants', tenantId, 'customer_recovery', hash(phone)).delete().catch(() => {});
+    await runBounded(locksSnap.docs.filter((d: any) => phone && d.id.includes(phone)), 10, async (d: any) => { await d.ref.delete(); });
+    await runBounded(jobsSnap.docs.filter((d: any) => matchesPhone(d.data()?.expectedPhone)), 10, async (d: any) => { await d.ref.delete(); });
+
+    await writePrivacyAudit(privacyAuditEntry({
+      type: 'customer_erased', tenantId, actorUid: admin.uid, actorRole: admin.role,
+      mode: (req as any).privacyAccess?.mode || null,
+      meta: { appointments: appointmentDocs.length + legacyAnonymized, futureCancelled },
+    }));
+    invalidateTenantCaches(tenantId);
+    return res.json({ success: true, anonymizedAppointments: appointmentDocs.length + legacyAnonymized, futureCancelled });
   } catch (err: any) {
-    const quotaExceeded = noteFirestoreQuota(err, 'customer delete');
+    const quotaExceeded = noteFirestoreQuota(err, 'customer erase');
     return res.status(quotaExceeded ? 503 : 500).json({ success: false, error: quotaExceeded ? 'Firestore quota temporarily exhausted' : err.message });
   }
+}
+app.post('/api/admin/customers/:id/erase', requireAdmin, eraseCustomer);
+app.delete('/api/admin/customers/:id', requireAdmin, eraseCustomer);
+
+// Owner-driven retention: anonymize appointments older than the chosen period.
+app.post('/api/admin/privacy/retention-anonymize', requireAdmin, async (req: Request, res: Response) => {
+  try {
+    if (req.body?.confirm !== true) return res.status(400).json({ success: false, error: 'נדרש אישור מפורש לאנונימיזציית תורים ישנים' });
+    const tenantId = req.tenantId!;
+    const months = [6, 12, 24, 36, 60].includes(Number(req.body?.months)) ? Number(req.body.months) : 24;
+    const cutoff = retentionCutoffDate(months, israelClock().dateIso);
+    const snap = await getTenantAppointmentsRef(tenantId).where('appointment_date', '<', cutoff).get();
+    const docs = snap.docs.filter((d: any) => !d.data()?.anonymizedAt && d.data()?.recordType !== 'calendar_block');
+    await anonymizeAppointmentDocs(docs, new Date().toISOString(), false);
+    const admin = (req as any).adminPayload;
+    await writePrivacyAudit(privacyAuditEntry({
+      type: 'retention_anonymize', tenantId, actorUid: admin.uid, actorRole: admin.role,
+      mode: (req as any).privacyAccess?.mode || null, meta: { months, cutoff, appointments: docs.length },
+    }));
+    invalidateTenantCaches(tenantId);
+    return res.json({ success: true, cutoff, anonymizedAppointments: docs.length });
+  } catch (err: any) { return res.status(400).json({ success: false, error: err?.message || 'האנונימיזציה נכשלה' }); }
 });
 
 // ----------------------------------------------------------------------
@@ -1085,7 +1181,7 @@ type AdminPayload = {
 // carries role=super_admin, the server will never grant global access unless the
 // authenticated Firebase email is the canonical account below.
 const PRIMARY_SUPER_ADMIN_EMAIL = 'bmatan200@gmail.com';
-const APP_VERSION = '56.0.0';
+const APP_VERSION = '58.0.0';
 
 function getSuperAdminEmails() {
   return [PRIMARY_SUPER_ADMIN_EMAIL];
@@ -1154,6 +1250,12 @@ async function requireAdmin(req: Request, res: Response, next: NextFunction) {
     const tenant=await getTenantDoc(req.tenantId).get();
     if(!tenant.exists || !['active','trial'].includes(tenant.data()?.status))return res.status(403).json({success:false,error:'העסק מושבת או לא נמצא'});
     (req as any).adminPayload = admin;
+    // V58 privacy: Super Admin reaches tenant customer data only with an
+    // owner-approved support grant or an emergency grant (see privacy.ts).
+    if (admin.role === 'super_admin' && !PRIVACY_EXEMPT_ADMIN_PATHS.has(req.path)) {
+      try { await assertSuperAdminPrivacyAccess(req, req.tenantId); }
+      catch (privacyErr: any) { return res.status(403).json({ success: false, code: 'PRIVACY_ACCESS_REQUIRED', error: privacyErr.message }); }
+    }
     return next();
   } catch (err: any) {
     console.warn('[Auth] token verification failed:', err?.message);
@@ -1173,6 +1275,148 @@ async function requireSuperAdmin(req: Request, res: Response, next: NextFunction
     return res.status(401).json({ success: false, error: 'ההתחברות פגה, יש להתחבר מחדש' });
   }
 }
+
+
+// ----------------------------------------------------
+// Privacy hardening (V58): Super Admin access to tenant customer data
+// ----------------------------------------------------
+// The business owner controls their customers' names/phones. The operator
+// sees aggregates only; entering a business's customer data needs an active
+// owner-granted support approval or an emergency access with a written
+// reason. Both create a short-lived grant and a privacy audit entry.
+const PRIVACY_EXEMPT_ADMIN_PATHS = new Set([
+  '/api/admin/settings/services',
+  '/api/admin/settings/schedule',
+  '/api/admin/support-access',
+  '/api/sms/settings',
+  '/api/whatsapp/settings',
+  '/api/whatsapp/sync-settings',
+  '/api/whatsapp/diagnose',
+  '/api/whatsapp/sync-appointments',
+]);
+
+async function writePrivacyAudit(entry: ReturnType<typeof privacyAuditEntry>) {
+  await doc(db, 'privacy_audit', randomUUID()).set(entry);
+}
+
+async function verifySuperAdminGrant(req: Request, tenantId: string) {
+  const admin = (req as any).adminPayload;
+  const grantId = String(req.headers['x-support-grant'] || req.body?.supportGrantId || '');
+  if (!admin || admin.role !== 'super_admin' || !validId(grantId)) {
+    return decideSuperAdminAccess({ grant: null, approval: null, uid: admin?.uid || '', tenantId });
+  }
+  const [grantSnap, tenantSnap] = await Promise.all([
+    doc(db, 'tenants', tenantId, 'support_grants', grantId).get(),
+    getTenantDoc(tenantId).get(),
+  ]);
+  return decideSuperAdminAccess({
+    grant: grantSnap.exists ? grantSnap.data() : null,
+    approval: tenantSnap.data()?.supportAccess,
+    uid: admin.uid,
+    tenantId,
+  });
+}
+
+async function assertSuperAdminPrivacyAccess(req: Request, tenantId: string) {
+  const decision = await verifySuperAdminGrant(req, tenantId);
+  if (!decision.allowed) {
+    throw Object.assign(new Error(decision.error || 'נדרש אישור גישת תמיכה מבעל העסק או גישת חירום עם סיבה'), { status: 403, code: 'PRIVACY_ACCESS_REQUIRED' });
+  }
+  (req as any).privacyAccess = { mode: decision.mode, grantId: String(req.headers['x-support-grant'] || req.body?.supportGrantId || '') };
+  return decision;
+}
+
+/** True when an admin may see/manage this tenant's customer data. */
+async function adminCanManageTenant(req: Request, admin: any, tenantId: string) {
+  if (!admin || authorizeTenant(admin, [tenantId], tenantId) !== tenantId) return false;
+  if (admin.role !== 'super_admin') return true;
+  (req as any).adminPayload = admin;
+  return (await verifySuperAdminGrant(req, tenantId)).allowed;
+}
+
+function publicSupportAccess(tenantData: any) {
+  const state = supportApprovalState(tenantData?.supportAccess);
+  return { supportAccessActive: state.active, supportAccessExpiresAt: state.expiresAt };
+}
+
+async function privacyAuditForTenant(tenantId: string, limit = 50) {
+  const snap = await collection(db, 'privacy_audit').where('tenantId', '==', tenantId).get();
+  return snap.docs.map((d: any) => ({ id: d.id, ...d.data() }))
+    .sort((a: any, b: any) => String(b.at).localeCompare(String(a.at)))
+    .slice(0, limit);
+}
+
+// Owner grants/revokes temporary support access; Super Admin cannot self-approve.
+app.post('/api/admin/support-access', requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const admin = (req as any).adminPayload;
+    if (admin.role !== 'business_admin') return res.status(403).json({ success: false, error: 'רק בעל העסק יכול לאשר גישת תמיכה' });
+    const tenantId = req.tenantId!;
+    const action = req.body?.action;
+    const now = new Date();
+    if (action === 'approve') {
+      const hours = clampApprovalHours(req.body?.hours);
+      const expiresAt = new Date(now.getTime() + hours * 60 * 60_000).toISOString();
+      await getTenantDoc(tenantId).update({ supportAccess: { approvedByUid: admin.uid, approvedAt: now.toISOString(), expiresAt, revokedAt: null } });
+      await writePrivacyAudit(privacyAuditEntry({ type: 'support_approved', tenantId, actorUid: admin.uid, actorRole: 'business_admin', meta: { hours, expiresAt } }));
+      invalidateTenantCaches(tenantId);
+      return res.json({ success: true, supportAccess: { active: true, approvedAt: now.toISOString(), expiresAt } });
+    }
+    if (action === 'revoke') {
+      const tenant = await getTenantDoc(tenantId).get();
+      const current = tenant.data()?.supportAccess || {};
+      await getTenantDoc(tenantId).update({ supportAccess: { ...current, revokedAt: now.toISOString() } });
+      await writePrivacyAudit(privacyAuditEntry({ type: 'support_revoked', tenantId, actorUid: admin.uid, actorRole: 'business_admin' }));
+      invalidateTenantCaches(tenantId);
+      return res.json({ success: true, supportAccess: { active: false, approvedAt: current.approvedAt || null, expiresAt: null } });
+    }
+    return res.status(400).json({ success: false, error: 'פעולה לא תקינה' });
+  } catch (err: any) { return res.status(400).json({ success: false, error: err?.message || 'הפעולה נכשלה' }); }
+});
+
+app.get('/api/admin/support-access', requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const tenantId = req.tenantId!;
+    const tenant = await getTenantDoc(tenantId).get();
+    const state = supportApprovalState(tenant.data()?.supportAccess);
+    const audit = await privacyAuditForTenant(tenantId);
+    return res.json({ success: true, supportAccess: state, audit });
+  } catch (err: any) { return res.status(400).json({ success: false, error: err?.message || 'לא ניתן לטעון את מצב גישת התמיכה' }); }
+});
+
+// Super Admin enters a business's customer data: owner approval or emergency.
+app.post('/api/super-admin/tenants/:tenantId/support-access/enter', requireSuperAdmin, async (req: Request, res: Response) => {
+  try {
+    const tenantId = req.params.tenantId;
+    const admin = (req as any).adminPayload;
+    const mode = req.body?.mode === 'emergency' ? 'emergency' : 'approval';
+    const tenant = await getTenantDoc(tenantId).get();
+    if (!tenant.exists) return res.status(404).json({ success: false, error: 'העסק לא נמצא' });
+    const approval = tenant.data()?.supportAccess;
+    let reason = '';
+    if (mode === 'emergency') reason = validateEmergencyReason(req.body?.reason);
+    else if (!supportApprovalState(approval).active) {
+      return res.status(403).json({ success: false, code: 'PRIVACY_ACCESS_REQUIRED', error: 'אין אישור גישת תמיכה פעיל מבעל העסק. אפשר לבקש אישור או להיכנס בגישת חירום עם סיבה.' });
+    }
+    const grantId = randomUUID();
+    const expiresAt = grantExpiry(mode, approval);
+    await doc(db, 'tenants', tenantId, 'support_grants', grantId).set({
+      uid: admin.uid, tenantId, mode, reason, createdAt: new Date().toISOString(), expiresAt,
+    });
+    await writePrivacyAudit(privacyAuditEntry({ type: 'super_admin_access', tenantId, actorUid: admin.uid, actorRole: 'super_admin', mode, reason, meta: { expiresAt } }));
+    return res.json({ success: true, grantId, mode, expiresAt });
+  } catch (err: any) { return res.status(400).json({ success: false, error: err?.message || 'כניסת התמיכה נכשלה' }); }
+});
+
+app.get('/api/super-admin/privacy-audit', requireSuperAdmin, async (_req: Request, res: Response) => {
+  try {
+    const snap = await collection(db, 'privacy_audit').get();
+    const audit = snap.docs.map((d: any) => ({ id: d.id, ...d.data() }))
+      .sort((a: any, b: any) => String(b.at).localeCompare(String(a.at)))
+      .slice(0, 100);
+    return res.json({ success: true, audit });
+  } catch (err: any) { return res.status(400).json({ success: false, error: err?.message || 'לא ניתן לטעון את יומן הביקורת' }); }
+});
 
 // Secure machine authentication for cron-job.org / external wake-up calls.
 function safeSecretEquals(provided: string, expected: string): boolean {
@@ -2085,8 +2329,10 @@ app.get('/api/tenants', requireSuperAdmin, async (_req: Request, res: Response) 
           getTenantAppointmentsRef(tenant.id).count().get(),
           collection(db, 'tenants', tenant.id, 'customers').count().get(),
         ]);
+        const { supportAccess: _supportAccess, ...tenantPublic } = tenant;
         return {
-          ...tenant,
+          ...tenantPublic,
+          ...publicSupportAccess(tenant),
           totalAppointments: Number(appointmentsAgg.data().count || 0),
           totalCustomers: Number(customersAgg.data().count || 0),
           totalRevenue: Number(tenant.totalRevenue || 0),
@@ -2094,7 +2340,8 @@ app.get('/api/tenants', requireSuperAdmin, async (_req: Request, res: Response) 
       } catch (countErr: any) {
         if (isFirestoreQuotaError(countErr)) throw countErr;
         console.warn(`[Tenants API] count warning for ${tenant.id}:`, countErr?.message || countErr);
-        return { ...tenant, totalRevenue: Number(tenant.totalRevenue || 0) };
+        const { supportAccess: _supportAccess, ...tenantPublic } = tenant;
+        return { ...tenantPublic, ...publicSupportAccess(tenant), totalRevenue: Number(tenant.totalRevenue || 0) };
       }
     }));
     superAdminTenantsCache = { expiresAt: Date.now() + SUPER_ADMIN_CACHE_TTL_MS, tenants };
@@ -2340,9 +2587,10 @@ app.get('/api/super-admin/tenants/:tenantId', requireSuperAdmin, async (req: Req
     ]);
     if (!tenantSnap.exists) return res.status(404).json({ success: false, error: 'Tenant not found' });
     const adminIcon = await ensureTenantAdminIcon(tenantId);
+    const { supportAccess: _supportAccess, ...tenantData } = tenantSnap.data() || {};
     return res.json({
       success: true,
-      tenant: { id: tenantSnap.id, ...tenantSnap.data(), adminIcon },
+      tenant: { id: tenantSnap.id, ...tenantData, ...publicSupportAccess(tenantSnap.data()), adminIcon },
       config: configSnap.exists ? configSnap.data() : { services: [], scheduleSettings: {} },
     });
   } catch (err: any) {
@@ -2498,6 +2746,7 @@ app.delete('/api/super-admin/tenants/:tenantId',requireSuperAdmin,async(req,res)
       await doc(db,'migration_receipts',hash(d.ref.path)).delete();
     }
     if(tenantId===PRIMARY_TENANT_ID)await doc(db,'migration_receipts','alex_sms_settings').delete();
+    await writePrivacyAudit(privacyAuditEntry({type:'tenant_deleted',tenantId,actorUid:(req as any).adminPayload.uid,actorRole:'super_admin',mode:(req as any).privacyAccess?.mode||null}));
     await db.recursiveDelete(ref);
     invalidateTenantCaches(tenantId);domainTenantCache.clear();
     res.json({success:true});

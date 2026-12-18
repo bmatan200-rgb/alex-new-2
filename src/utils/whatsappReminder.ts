@@ -1,4 +1,4 @@
-import { auth, getCurrentTenantId, tenantApi } from '../lib/firebase';
+import { auth, getCurrentTenantId, tenantApi, supportGrantHeaders } from '../lib/firebase';
 import { Appointment, WhatsAppReminderSettings } from '../types';
 import { getCurrentSalonInfo, getStoredAdminSession } from './storage';
 import { toIsraeliDateString, toISODateString } from './dateUtils';
@@ -157,6 +157,7 @@ export async function getAdminApiHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'x-tenant-id': getCurrentTenantId(),
+    ...supportGrantHeaders(getCurrentTenantId()),
   };
 
   try {

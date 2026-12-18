@@ -38,6 +38,7 @@ import {
   LogOut,
   MessageCircle,
   FileText,
+  ShieldCheck,
 } from 'lucide-react';
 import { Appointment, ScheduleSettings, Service } from '../types';
 import {
@@ -60,6 +61,7 @@ import { SmsReminderModal } from './SmsReminderModal';
 import { ServiceDurationModal } from './ServiceDurationModal';
 import { TermsOfServiceModal } from './TermsOfServiceModal';
 import { CustomerDirectory } from './CustomerDirectory';
+import { PrivacyPanel } from './PrivacyPanel';
 import { AdminBookingModal } from './AdminBookingModal';
 import { upsertCustomerToFirestore } from '../lib/firebase';
 import {
@@ -121,7 +123,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const { tenant, salonInfo } = useTenant();
 
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
-  const [adminTab, setAdminTab] = useState<'calendar' | 'customers'>('calendar');
+  const [adminTab, setAdminTab] = useState<'calendar' | 'customers' | 'privacy'>('calendar');
   const [filter, setFilter] = useState<'upcoming' | 'all' | 'today' | 'blocked' | 'past'>('upcoming');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
   const [searchQuery, setSearchQuery] = useState('');
@@ -521,7 +523,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* Toast Alert */}
       {toastMessage && (
         <div
-          className={`p-3.5 rounded-2xl border flex items-center justify-between text-xs font-bold shadow-md transition animate-in fade-in duration-200 ${
+          role={toastMessage.type === 'error' ? 'alert' : 'status'} aria-live="polite" className={`p-3.5 rounded-2xl border flex items-center justify-between text-xs font-bold shadow-md transition animate-in fade-in duration-200 ${
             toastMessage.type === 'success'
               ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
               : 'bg-red-50 text-red-900 border-red-300'
@@ -538,7 +540,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <button
             type="button"
             onClick={() => setToastMessage(null)}
-            className="text-slate-400 hover:text-slate-700 px-1 text-xs cursor-pointer"
+            aria-label="סגירת ההודעה"
+            className="text-slate-500 hover:text-slate-900 w-9 h-9 flex items-center justify-center rounded-full hover:bg-white/60 text-sm cursor-pointer shrink-0"
           >
             ✕
           </button>
@@ -698,9 +701,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             ספר לקוחות ✨
           </span>
         </button>
+
+        <button
+          type="button"
+          onClick={() => setAdminTab('privacy')}
+          className={`flex-1 py-3 px-4 rounded-xl text-xs sm:text-sm font-black transition flex items-center justify-center gap-2 cursor-pointer ${
+            adminTab === 'privacy'
+              ? 'bg-white text-purple-950 shadow-md border border-purple-200'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
+          }`}
+        >
+          <ShieldCheck className="w-4 h-4 text-purple-600" />
+          <span>פרטיות ותמיכה</span>
+        </button>
       </div>
 
-      {adminTab === 'customers' ? (
+      {adminTab === 'privacy' ? (
+        <PrivacyPanel
+          tenantId={tenant.id}
+          onShowToast={(msg, type) => showToast(msg, type === 'error' ? 'error' : 'success')}
+        />
+      ) : adminTab === 'customers' ? (
         <CustomerDirectory
           appointments={appointments}
           onOpenManualBookingForCustomer={(cust) => {
@@ -1610,7 +1631,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setFilter('upcoming')}
-                className={`px-3 py-1.5 rounded-lg font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                aria-pressed={filter === 'upcoming'}
+                className={`px-3 py-2 min-h-[40px] rounded-lg font-bold transition cursor-pointer flex items-center gap-1.5 ${
                   filter === 'upcoming'
                     ? 'bg-purple-600 text-white shadow-xs'
                     : 'text-slate-700 hover:text-slate-900'
@@ -1625,7 +1647,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setFilter('today')}
-                className={`px-3 py-1.5 rounded-lg font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                aria-pressed={filter === 'today'}
+                className={`px-3 py-2 min-h-[40px] rounded-lg font-bold transition cursor-pointer flex items-center gap-1.5 ${
                   filter === 'today'
                     ? 'bg-purple-600 text-white shadow-xs'
                     : 'text-slate-700 hover:text-slate-900'
@@ -1640,7 +1663,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setFilter('all')}
-                className={`px-3 py-1.5 rounded-lg font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                aria-pressed={filter === 'all'}
+                className={`px-3 py-2 min-h-[40px] rounded-lg font-bold transition cursor-pointer flex items-center gap-1.5 ${
                   filter === 'all'
                     ? 'bg-purple-600 text-white shadow-xs'
                     : 'text-slate-700 hover:text-slate-900'
@@ -1655,7 +1679,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setFilter('blocked')}
-                className={`px-3 py-1.5 rounded-lg font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                aria-pressed={filter === 'blocked'}
+                className={`px-3 py-2 min-h-[40px] rounded-lg font-bold transition cursor-pointer flex items-center gap-1.5 ${
                   filter === 'blocked'
                     ? 'bg-slate-900 text-purple-300 shadow-xs'
                     : 'text-slate-700 hover:text-slate-900'
@@ -1671,7 +1696,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setFilter('past')}
-                className={`px-3 py-1.5 rounded-lg font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                aria-pressed={filter === 'past'}
+                className={`px-3 py-2 min-h-[40px] rounded-lg font-bold transition cursor-pointer flex items-center gap-1.5 ${
                   filter === 'past'
                     ? 'bg-slate-700 text-white shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -1721,23 +1747,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <span className="text-xs bg-purple-100 text-purple-900 font-bold px-2.5 py-0.5 rounded-full border border-purple-200">
               {sortOrder === 'asc' ? 'סדר עולה: מהקרוב ביותר לרחוק' : 'סדר יורד: מהרחוק לקרוב'}
             </span>
+            <span aria-live="polite" className="text-xs text-slate-600 font-semibold">
+              מוצגים {filteredAppointments.length} מתוך {appointments.length}
+              {searchQuery ? ` עבור "${searchQuery}"` : ''}
+            </span>
           </div>
 
           {/* Quick Search */}
           <div className="relative min-w-[240px]">
             <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
             <input
-              type="text"
+              type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="חיפוש לפי שם, טלפון, תאריך..."
-              className="w-full pl-8 pr-9 py-2 bg-slate-50 text-slate-900 rounded-xl border border-slate-200 focus:border-purple-600 focus:bg-white text-xs outline-none font-medium transition"
+              aria-label="חיפוש תורים לפי שם, טלפון או תאריך"
+              className="w-full pl-10 pr-9 py-2.5 min-h-[44px] bg-slate-50 text-slate-900 rounded-xl border border-slate-300 focus:border-purple-600 focus:bg-white text-sm outline-none font-medium transition"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs font-bold cursor-pointer"
+                aria-label="ניקוי החיפוש"
+                className="absolute left-1 top-1/2 -translate-y-1/2 w-9 h-9 flex items-center justify-center rounded-full text-slate-500 hover:text-slate-900 hover:bg-slate-100 text-sm font-bold cursor-pointer"
               >
                 ✕
               </button>
@@ -1748,16 +1780,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {filteredAppointments.length === 0 ? (
           <div className="p-8 bg-white rounded-2xl border border-slate-200 text-center text-xs text-slate-500 space-y-2 shadow-xs">
             <AlertCircle className="w-8 h-8 mx-auto text-slate-300" />
-            <p className="font-bold text-slate-800 text-sm">לא נמצאו תורים או חסימות בסינון זה</p>
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="text-purple-700 hover:text-purple-900 font-bold underline cursor-pointer"
-              >
-                איפוס חיפוש
-              </button>
-            )}
+            <p className="font-bold text-slate-800 text-base">לא נמצאו תורים או חסימות בסינון זה</p>
+            <p className="text-slate-600">
+              {searchQuery
+                ? `אין תוצאות עבור "${searchQuery}". בדקו את האיות, או אפסו את החיפוש והסינון.`
+                : 'אין כרגע פריטים בקטגוריה שנבחרה. אפשר לעבור לסינון אחר או לקבוע תור חדש.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => { setSearchQuery(''); setFilter('upcoming'); }}
+              className="mt-1 px-4 py-2 min-h-[40px] rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-sm font-bold cursor-pointer transition"
+            >
+              איפוס חיפוש וסינון
+            </button>
           </div>
         ) : (
           <div className="space-y-2.5">
@@ -1878,15 +1913,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                         <a
                           href={`tel:${appt.customer_phone}`}
-                          className="p-1.5 bg-slate-100 text-slate-700 hover:bg-slate-200 rounded-xl text-xs font-bold flex items-center gap-1 transition border border-slate-200 shadow-xs"
+                          className="p-2.5 min-w-[40px] min-h-[40px] justify-center bg-slate-100 text-slate-700 hover:bg-slate-200 rounded-xl text-xs font-bold flex items-center gap-1 transition border border-slate-200 shadow-xs"
                           title="חיוג ללקוח/ה"
+                          aria-label={`חיוג אל ${appt.customer_name}`}
                         >
                           <Phone className="w-3.5 h-3.5 text-slate-700" />
                         </a>
                         <a
                           href={`sms:${appt.customer_phone}`}
-                          className="p-1.5 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-xl text-xs font-bold flex items-center gap-1 transition border border-blue-200 shadow-xs"
+                          className="p-2.5 min-w-[40px] min-h-[40px] justify-center bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-xl text-xs font-bold flex items-center gap-1 transition border border-blue-200 shadow-xs"
                           title="פתיחת הודעת SMS בנייד"
+                          aria-label={`שליחת SMS אל ${appt.customer_name}`}
                         >
                           <Smartphone className="w-3.5 h-3.5 text-blue-700" />
                         </a>

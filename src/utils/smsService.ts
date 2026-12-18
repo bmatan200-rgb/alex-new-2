@@ -1,4 +1,4 @@
-import { auth, getCurrentTenantId, tenantApi } from '../lib/firebase';
+import { auth, getCurrentTenantId, tenantApi, supportGrantHeaders } from '../lib/firebase';
 import { getCurrentSalonInfo, getStoredAdminSession } from './storage';
 
 export interface SmsReminderSettings {
@@ -97,6 +97,7 @@ export async function getAdminApiHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'x-tenant-id': tid,
+    ...supportGrantHeaders(tid),
   };
 
   try {

@@ -152,5 +152,21 @@ export interface TenantInfo {
   customDomain?: string;
   isPrimary?: boolean;
   dataCleanupPending?: boolean;
+  totalCustomers?: number;
+  // V58 privacy: owner-granted support access state (aggregate-safe).
+  supportAccessActive?: boolean;
+  supportAccessExpiresAt?: string | null;
+}
+
+export interface PrivacyAuditEntry {
+  id: string;
+  type: string;
+  tenantId: string;
+  actorUid: string;
+  actorRole: 'super_admin' | 'business_admin';
+  mode?: 'approval' | 'emergency' | null;
+  reason?: string;
+  at: string;
+  [key: string]: unknown;
 }
 

@@ -93,3 +93,38 @@ img, video, canvas { max-width: 100%; }
   input, select, textarea { font-size: 16px; }
   [role="dialog"] { max-height: calc(100vh - 2rem); max-height: calc(100dvh - 2rem); overflow-y: auto; }
 }
+
+/* ===== V57: UX & accessibility polish ===== */
+@layer base {
+  :root { color-scheme: light; }
+  body { text-rendering: optimizeLegibility; line-height: 1.5; }
+  ::selection { background: rgba(168, 85, 247, 0.28); }
+
+  /* Visible keyboard focus everywhere (mouse users unaffected) */
+  :focus-visible {
+    outline: 3px solid rgba(147, 51, 234, 0.65);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  input:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline-offset: 0;
+  }
+
+  button:not(:disabled), a[href], [role="button"] { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  input::placeholder, textarea::placeholder { color: #64748b; opacity: 1; }
+
+  /* Comfortable touch targets on coarse pointers without changing desktop density */
+  @media (pointer: coarse) {
+    button, a[href] { min-height: 40px; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}

@@ -282,7 +282,7 @@ export const CustomerDirectory: React.FC<CustomerDirectoryProps> = ({
       const success = await deleteCustomer(customerId, tenantId);
       if (success) {
         setCustomers((prev) => prev.filter((c) => c.id !== customerId));
-        onShowToast(`הלקוח/ה "${name}" הוסר/ה מהרשימה`, 'info');
+        onShowToast(`פרטי הלקוח/ה "${name}" נמחקו; תורים עתידיים בוטלו וההיסטוריה נשמרה בלי פרטים מזהים`, 'info');
       } else {
         onShowToast('לא ניתן היה למחוק את הלקוח/ה', 'error');
       }
@@ -386,19 +386,21 @@ export const CustomerDirectory: React.FC<CustomerDirectoryProps> = ({
           <div className="relative flex-1 max-w-md">
             <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
-              type="text"
+              type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="חיפוש מהיר לפי שם, טלפון או הערות..."
-              className="w-full pr-10 pl-9 py-2 bg-slate-50 border border-slate-200 rounded-2xl text-xs focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500 font-medium transition"
+              aria-label="חיפוש לקוחות לפי שם, טלפון או הערות"
+              className="w-full pr-10 pl-10 py-2.5 min-h-[44px] bg-slate-50 border border-slate-300 rounded-2xl text-sm focus:outline-none focus:ring-2 focus:ring-purple-500/30 focus:border-purple-600 font-medium transition"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                aria-label="ניקוי החיפוש"
+                className="absolute left-1 top-1/2 -translate-y-1/2 w-9 h-9 flex items-center justify-center rounded-full text-slate-500 hover:text-slate-900 hover:bg-slate-100"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-4 h-4" />
               </button>
             )}
           </div>
@@ -410,9 +412,10 @@ export const CustomerDirectory: React.FC<CustomerDirectoryProps> = ({
                 <span>מיון:</span>
               </span>
               <select
+                aria-label="מיון לקוחות"
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as any)}
-                className="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-purple-500/20 cursor-pointer"
+                className="bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-2 min-h-[40px] text-sm font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-purple-500/30 cursor-pointer"
               >
                 <option value="last_active">פעילות אחרונה</option>
                 <option value="created">תאריך הרשמה (חדש לישן)</option>
@@ -425,7 +428,9 @@ export const CustomerDirectory: React.FC<CustomerDirectoryProps> = ({
               <button
                 type="button"
                 onClick={() => setViewMode('table')}
-                className={`p-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                aria-pressed={viewMode === 'table'}
+                aria-label="תצוגת טבלה"
+                className={`p-2.5 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-xs font-bold transition cursor-pointer ${
                   viewMode === 'table' ? 'bg-white text-purple-700 shadow-xs' : 'text-slate-500 hover:text-slate-800'
                 }`}
                 title="תצוגת טבלה"
@@ -435,7 +440,9 @@ export const CustomerDirectory: React.FC<CustomerDirectoryProps> = ({
               <button
                 type="button"
                 onClick={() => setViewMode('cards')}
-                className={`p-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                aria-pressed={viewMode === 'cards'}
+                aria-label="תצוגת כרטיסיות"
+                className={`p-2.5 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-xs font-bold transition cursor-pointer ${
                   viewMode === 'cards' ? 'bg-white text-purple-700 shadow-xs' : 'text-slate-500 hover:text-slate-800'
                 }`}
                 title="תצוגת כרטיסיות"
@@ -862,9 +869,11 @@ export const CustomerDirectory: React.FC<CustomerDirectoryProps> = ({
               <Trash2 className="w-6 h-6" />
             </div>
             <div className="space-y-1">
-              <h3 className="text-base font-black text-slate-900">הסרת לקוח/ה מרשימת הלקוחות?</h3>
-              <p className="text-xs text-slate-500">
-                פעולה זו תמחק את כרטיס הלקוח/ה מאוסף הלקוחות ב-Firestore.
+              <h3 className="text-base font-black text-slate-900">מחיקת פרטי לקוח/ה לצמיתות?</h3>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                כרטיס הלקוח/ה יימחק, שם וטלפון יוסרו מכל התורים וההערות, ותורים עתידיים
+                פעילים יבוטלו. היסטוריית העסק (טיפול, תאריך ומחיר) תישמר בלי פרטים מזהים.
+                אי אפשר לשחזר אחרי הביצוע.
               </p>
             </div>
             <div className="flex items-center justify-center gap-2 pt-2">
@@ -883,7 +892,7 @@ export const CustomerDirectory: React.FC<CustomerDirectoryProps> = ({
                 }}
                 className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold cursor-pointer shadow-xs"
               >
-                כן, למחוק
+                כן, למחוק פרטים
               </button>
             </div>
           </div>

@@ -21,7 +21,11 @@ const nativeFetch=globalThis.fetch;let smsText='';
 globalThis.fetch=async(input:any,init?:any)=>{if(String(input).startsWith('https://api.telnyx.com/')){smsText=JSON.parse(init.body).text;return new Response(JSON.stringify({data:{id:'fake_otp',to:[{status:'queued'}]}}),{status:200});}if(!String(input).startsWith('http://127.0.0.1:'))throw Error('network blocked in route tests');return nativeFetch(input,init);};
 let server:any,base:string,saved:any,moved:any;
 const appointment={customer_name:'מיכל ישראלי',customer_phone:'0541234567',service_id:1,service_name:'לק ג׳ל כולל מניקור',appointment_date:'2030-06-02',start_time:'10:00',end_time:'11:00',createdAt:'1999-01-01',status:'cancelled'};
-async function api(path:string,body:any={},token?:string,tenant='audit_test'){const r=await fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json','x-tenant-id':tenant,'x-operation-context':token?'admin':'customer',...(token?{authorization:'Bearer '+token}:{})},body:JSON.stringify(body)});return {http:r.status,...await r.json()};}
+const grantCache=new Map<string,string>();
+async function emergencyGrant(tenantId:string){if(grantCache.has(tenantId))return grantCache.get(tenantId)!;const r=await fetch(base+`/api/super-admin/tenants/${tenantId}/support-access/enter`,{method:'POST',headers:{'Content-Type':'application/json',authorization:'Bearer super'},body:JSON.stringify({mode:'emergency',reason:'route test maintenance'})});const data=await r.json();const grant=data.grantId||'';if(grant)grantCache.set(tenantId,grant);return grant;}
+// V58: super-admin exports/cleanup need a support grant; denial cases are
+// covered explicitly in tests/privacy-routes.test.ts.
+async function api(path:string,body:any={},token?:string,tenant='audit_test'){const grant=token?.includes('super')&&(/\/export$/.test(path)||path.endsWith('/activity/clear'))?await emergencyGrant(path.match(/tenants\/([^/]+)\//)?.[1]||body?.tenantId||tenant):'';const r=await fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json','x-tenant-id':tenant,'x-operation-context':token?'admin':'customer',...(token?{authorization:'Bearer '+token}:{}),...(grant?{'x-support-grant':grant}:{})},body:JSON.stringify(body)});return {http:r.status,...await r.json()};}
 before(async()=>{if(!canBindLocalServer)return;memory.put('tenants/audit_test',{status:'active',name:'Test',ownerAuthUid:'owner'});memory.put('adminUsers/owner',{disabled:false,role:'business_admin',tenantId:'audit_test'});memory.put('tenants/audit_test/settings/config',{services:[{id:1,name:appointment.service_name,duration_minutes:60,price:100}],scheduleSettings:{businessOpen:'08:00',businessClose:'22:00',fridayOpen:'08:00',fridayClose:'22:00'}});memory.put('tenants/audit_test/private_settings/sms_provider',{provider:'telnyx',telnyxApiKey:'fake',telnyxFrom:'Test',telnyxProfileId:'fake'});server=app.listen(0,'127.0.0.1');await new Promise((resolve,reject)=>{server.once('listening',resolve);server.once('error',reject);});base='http://127.0.0.1:'+server.address().port;});
 after(async()=>{globalThis.fetch=nativeFetch;if(server)await new Promise<void>(resolve=>server.close(()=>resolve()));await db.terminate();});
 routeTest('phone formatting and legacy statuses remain compatible; same-slot audit records survive',()=>{assert.equal(canonicalPhone('054-1234567'),canonicalPhone('+972541234567'));assert.equal(normalizeAppointment({status:'confirmed'}).status,'active');const rows=[{...appointment,id:'one',status:'cancelled'},{...appointment,id:'two',status:'active'}] as any;assert.equal(deduplicateAppointments(rows).length,2);assert.equal(getDailySlotsOccupancy(appointment.appointment_date,[{...rows[1],archivedAt:'now'}],60,'10:00','11:00').every(s=>s.status==='free'),true);});
@@ -112,7 +116,10 @@ routeTest('full export and permanent deletion include nested audit, protect othe
  (auth as any).deleteUser=async(uid:string)=>{assert.equal(uid,'owner');};
  assert.equal((await deleteApi('super',body)).success,true);
  assert.ok(![...memory.values.keys()].some(k=>k==='tenants/audit_test'||k.startsWith('tenants/audit_test/')));
- assert.ok(![...memory.values.values()].some(d=>d.tenantId==='audit_test'));
+ // V58: privacy audit entries intentionally survive tenant deletion (they hold
+ // no customer identity); everything else tagged with the tenant is gone.
+ assert.ok(![...memory.values.entries()].some(([k,d])=>!k.startsWith('privacy_audit/')&&d.tenantId==='audit_test'));
+ assert.ok([...memory.values.entries()].filter(([k])=>k.startsWith('privacy_audit/')).every(([,d])=>!JSON.stringify(d).includes('0541234567')));
  assert.ok(memory.values.has('tenants/keep/appointments/one'));
  assert.ok(memory.values.has('sms_delivery_jobs/keep'));
 });
@@ -135,14 +142,12 @@ routeTest('owner full export is tenant-scoped, honors date range, includes all c
  assert.equal((await api('/api/admin/business-export',{period:'range',startDate:'2030-06-01',endDate:'2030-06-30'},'owner','other')).success,false);
 });
 
-routeTest('Super Admin all-customer CSV includes tenant labels, skips deleted tenants and is permission-gated',async()=>{
+routeTest('Super Admin all-customer CSV export is removed for privacy',async()=>{
  memory.put('tenants/csv_one',{name:'עסק בדיקה',status:'active'});
  memory.put('tenants/csv_one/customers/c1',{full_name:'לקוחה',phone:'0501234567',notes:'=test'});
- memory.put('tenants/csv_gone',{name:'נמחק',status:'deleted'});
- memory.put('tenants/csv_gone/customers/c2',{full_name:'לא לייצא',phone:'0509999999'});
   const denied=await fetch(base+'/api/super-admin/customers/export.csv',{headers:{authorization:'Bearer owner'}});assert.equal(denied.status,403);
-  const response=await fetch(base+'/api/super-admin/customers/export.csv',{headers:{authorization:'Bearer super'}});assert.equal(response.status,200);
- const csv=await response.text();assert.ok(csv.includes('עסק בדיקה'));assert.ok(csv.includes("'=test"));assert.ok(!csv.includes('לא לייצא'));
+  const response=await fetch(base+'/api/super-admin/customers/export.csv',{headers:{authorization:'Bearer super'}});assert.equal(response.status,410);
+ const body=await response.text();assert.ok(!body.includes('0501234567'));assert.ok(!body.includes('לקוחה'));
 });
 
 routeTest('interrupted deletion stays blocked and can be retried without a new export',async()=>{

@@ -27,6 +27,30 @@ export type { FirebaseUser };
  */
 export type TenantApiAuthMode = 'auto' | 'required' | 'none';
 
+
+// V58 privacy: a Super Admin support grant (owner approval or emergency with
+// reason) is kept per tenant for the browser session and sent on admin calls.
+// Business owners never need one for their own business.
+export function setSupportGrant(tenantId: string, grantId: string, expiresAt: string) {
+  try { sessionStorage.setItem('support_grant__' + tenantId, JSON.stringify({ grantId, expiresAt })); } catch {}
+}
+export function getSupportGrant(tenantId: string): string {
+  try {
+    const raw = sessionStorage.getItem('support_grant__' + tenantId);
+    if (!raw) return '';
+    const parsed = JSON.parse(raw);
+    if (!parsed?.grantId || Date.parse(parsed.expiresAt || '') <= Date.now()) {
+      sessionStorage.removeItem('support_grant__' + tenantId);
+      return '';
+    }
+    return String(parsed.grantId);
+  } catch { return ''; }
+}
+export function supportGrantHeaders(tenantId: string): Record<string, string> {
+  const grantId = getSupportGrant(tenantId);
+  return grantId ? { 'x-support-grant': grantId } : {};
+}
+
 export async function tenantApi(
   path: string,
   body?: any,
@@ -41,7 +65,7 @@ export async function tenantApi(
     if (authMode === 'required' && !token) throw new Error('נדרשת התחברות מנהל');
   }
   if(path==='/api/auth/me') return readJson(path,{headers:{Authorization:`Bearer ${token}`,'x-tenant-id':tenantId}});
-  const res=await fetch(path,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json','x-tenant-id':tenantId,'x-operation-context':authMode === 'required' ? 'admin' : 'customer',...(token?{Authorization:`Bearer ${token}`}:{})},...(body===undefined?{}:{body:JSON.stringify({...body,tenantId})})});
+  const res=await fetch(path,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json','x-tenant-id':tenantId,'x-operation-context':authMode === 'required' ? 'admin' : 'customer',...(authMode==='required'?supportGrantHeaders(tenantId):{}),...(token?{Authorization:`Bearer ${token}`}:{})},...(body===undefined?{}:{body:JSON.stringify({...body,tenantId})})});
   const data=await res.json();
   if(!res.ok || !data.success) throw new HttpFailure(data.error || 'הפעולה נכשלה',res.status);
   return data;
@@ -353,7 +377,7 @@ export async function fetchAdminCustomers(sessionToken?: string, tenantId = getC
       token = localStorage.getItem('alex_admin_session_token') || '';
     }
 
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = { ...supportGrantHeaders(tenantId) };
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
     }
@@ -407,22 +431,11 @@ export function subscribeCustomers(
  * מחיקת לקוח מרשימת הלקוחות (למנהלת בלבד)
  */
 export async function deleteCustomer(customerId: string, tenantId = getCurrentTenantId()): Promise<boolean> {
-  const session = getStoredAdminSession() || getStoredUserSession();
-  let token = '';
-  if (auth.currentUser) {
-    token = await auth.currentUser.getIdToken();
-  } else if (session?.isAdmin) {
-    token = localStorage.getItem('alex_admin_session_token') || '';
-  }
-
+  // V58: full erasure — customer card deleted, appointments anonymized and
+  // future appointments cancelled on the server.
   try {
-    const res = await fetch(`/api/admin/customers/${customerId}?tenant=${encodeURIComponent(tenantId)}`, {
-      method: 'DELETE',
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-    });
-    return res.ok;
+    const data = await tenantApi(`/api/admin/customers/${encodeURIComponent(customerId)}/erase`, {}, tenantId);
+    return data?.success === true;
   } catch {
     return false;
   }

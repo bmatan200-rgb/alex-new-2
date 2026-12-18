@@ -17,6 +17,7 @@ import {
   Sunset,
   Moon,
   Lock,
+  Loader2,
 } from 'lucide-react';
 import { Appointment, DayInfo, ScheduleSettings, Service, UserSession } from '../types';
 import {
@@ -394,13 +395,32 @@ export const TorModalFlow: React.FC<TorModalFlowProps> = ({
     await executeBookingSubmission(cleanName, cleanPhone);
   };
 
+  // Escape closes the booking flow (unless a submission or a sub-dialog is in progress)
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSubmitting && !showExistingChoiceModal && !apptToCancelInFlow) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, isSubmitting, showExistingChoiceModal, apptToCancelInFlow, onClose]);
+
   if (!isOpen) return null;
+
+  const STEP_ORDER: Step[] = ['treatment', 'day', 'slot', 'details'];
+  const STEP_LABELS: Record<Step, string> = {
+    treatment: 'טיפול',
+    day: 'יום',
+    slot: 'שעה',
+    details: 'אישור',
+  };
+  const stepIndex = STEP_ORDER.indexOf(step);
 
   const selectedDayInfo = days.find((d) => d.iso === selectedDate);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-sm animate-in fade-in duration-200" dir="rtl">
-      <div className="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh] relative text-slate-900">
+      <div role="dialog" aria-modal="true" aria-label="קביעת תור" className="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92dvh] relative text-slate-900">
         
         {/* Modal Top Bar */}
         <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
@@ -409,8 +429,9 @@ export const TorModalFlow: React.FC<TorModalFlowProps> = ({
               <button
                 type="button"
                 onClick={handleBack}
-                className="w-8 h-8 rounded-full bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 flex items-center justify-center transition cursor-pointer"
+                className="w-10 h-10 shrink-0 rounded-full bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 flex items-center justify-center transition cursor-pointer"
                 title="חזרה לשלב הקודם"
+                aria-label="חזרה לשלב הקודם"
               >
                 <ChevronRight className="w-5 h-5" />
               </button>
@@ -440,11 +461,26 @@ export const TorModalFlow: React.FC<TorModalFlowProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-full bg-white border border-slate-200 text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center transition cursor-pointer"
+            className="w-10 h-10 shrink-0 rounded-full bg-white border border-slate-200 text-slate-500 hover:text-slate-800 hover:bg-slate-100 flex items-center justify-center transition cursor-pointer"
             title="סגירה"
+            aria-label="סגירת חלון קביעת התור"
           >
             <X className="w-5 h-5" />
           </button>
+        </div>
+
+        {/* Step progress: where am I, how much is left */}
+        <div className="px-4 sm:px-6 pt-3 pb-1 bg-white">
+          <ol className="flex items-center gap-1" aria-label={`שלב ${stepIndex + 1} מתוך ${STEP_ORDER.length}: ${STEP_LABELS[step]}`}>
+            {STEP_ORDER.map((st, i) => (
+              <li key={st} className="flex-1" aria-current={i === stepIndex ? 'step' : undefined}>
+                <div className={`h-1.5 rounded-full transition-colors ${i <= stepIndex ? 'bg-purple-600' : 'bg-slate-200'}`} />
+                <span className={`mt-1 block text-center text-[11px] ${i === stepIndex ? 'font-black text-purple-800' : i < stepIndex ? 'font-bold text-slate-600' : 'font-medium text-slate-400'}`}>
+                  {i + 1}. {STEP_LABELS[st]}
+                </span>
+              </li>
+            ))}
+          </ol>
         </div>
 
         {/* Modal Scrollable Body */}
@@ -475,6 +511,7 @@ export const TorModalFlow: React.FC<TorModalFlowProps> = ({
                       key={service.id}
                       type="button"
                       onClick={() => handleSelectService(service)}
+                      aria-label={`בחירת ${service.name}, ${duration} דקות, ${formatILS(service.price)}`}
                       className="w-full relative group p-4 sm:p-5 rounded-2xl bg-white border-2 border-slate-200 hover:border-purple-600 hover:shadow-lg transition-all text-right cursor-pointer flex items-center justify-between"
                     >
                       {/* Duration Floating Badge */}
@@ -559,6 +596,7 @@ export const TorModalFlow: React.FC<TorModalFlowProps> = ({
                       key={day.iso}
                       type="button"
                       disabled={!isAvailable}
+                      aria-label={isAvailable ? `${dayLabel}, ${day.availSlots.length} שעות פנויות` : `${dayLabel}, לא זמין`}
                       onClick={() => handleSelectDay(day.iso)}
                       className={`w-full py-3.5 px-5 rounded-2xl border text-center font-bold text-sm sm:text-base transition-all flex items-center justify-between ${
                         isAvailable
@@ -953,19 +991,20 @@ export const TorModalFlow: React.FC<TorModalFlowProps> = ({
           {step === 'details' && (
             <form onSubmit={handleSubmitBooking} className="space-y-4 py-1">
               {/* Summary Card */}
-              <div className="bg-purple-50/90 rounded-2xl p-3.5 border border-purple-200 space-y-2 text-xs">
-                <div className="flex items-center justify-between font-bold text-purple-950">
+              <div className="bg-purple-50/90 rounded-2xl p-4 border border-purple-200 space-y-2 text-sm" aria-label="סיכום התור לפני אישור">
+                <div className="flex items-center justify-between font-black text-purple-950 text-base">
                   <span>{selectedService.name}</span>
                   <span className="text-purple-700">{formatILS(selectedService.price)}</span>
                 </div>
-                <div className="flex items-center justify-between text-slate-700">
-                  <span>📅 תאריך: {toIsraeliDateString(selectedDate)}</span>
-                  <span>⏰ שעה: {selectedSlot}</span>
+                <div className="flex items-center justify-between gap-2 flex-wrap text-slate-800 font-semibold">
+                  <span>📅 {selectedDayInfo?.weekday ? `יום ${selectedDayInfo.weekday}, ` : ''}{toIsraeliDateString(selectedDate)}</span>
+                  <span>⏰ {selectedSlot}{selectedSlot ? `–${minutesToTime(timeToMinutes(selectedSlot) + (selectedService.duration_minutes || 90))}` : ''}</span>
                 </div>
+                <p className="text-xs text-slate-600">משך הטיפול כ־{selectedService.duration_minutes || 90} דקות. אפשר לחזור אחורה ולשנות יום או שעה לפני האישור.</p>
               </div>
 
               {errorMessage && (
-                <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-700 text-xs font-bold flex items-center gap-2">
+                <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-800 text-sm font-bold flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0" />
                   <span>{errorMessage}</span>
                 </div>
@@ -1012,7 +1051,7 @@ export const TorModalFlow: React.FC<TorModalFlowProps> = ({
 
                   {/* Name Input */}
                   <div className="space-y-1 text-right">
-                    <label className="block text-xs font-bold text-slate-700">
+                    <label htmlFor="booking-customer-name" className="block text-sm font-bold text-slate-800">
                       שם מלא <span className="text-red-500">*</span>
                     </label>
                     <div className="relative">
@@ -1020,6 +1059,9 @@ export const TorModalFlow: React.FC<TorModalFlowProps> = ({
                         <User className="w-4 h-4" />
                       </div>
                       <input
+                        id="booking-customer-name"
+                        name="name"
+                        autoComplete="name"
                         type="text"
                         required
                         value={customerName}
@@ -1032,7 +1074,7 @@ export const TorModalFlow: React.FC<TorModalFlowProps> = ({
 
                   {/* Phone Input */}
                   <div className="space-y-1 text-right">
-                    <label className="block text-xs font-bold text-slate-700">
+                    <label htmlFor="booking-customer-phone" className="block text-sm font-bold text-slate-800">
                       מספר טלפון נייד (לוואטסאפ) <span className="text-red-500">*</span>
                     </label>
                     <div className="relative">
@@ -1040,6 +1082,10 @@ export const TorModalFlow: React.FC<TorModalFlowProps> = ({
                         <Phone className="w-4 h-4" />
                       </div>
                       <input
+                        id="booking-customer-phone"
+                        name="tel"
+                        autoComplete="tel"
+                        inputMode="tel"
                         type="tel"
                         required
                         dir="ltr"
@@ -1055,7 +1101,7 @@ export const TorModalFlow: React.FC<TorModalFlowProps> = ({
 
               {/* Notes Input */}
               <div className="space-y-1">
-                <label className="block text-xs font-bold text-slate-700">
+                <label htmlFor="booking-notes" className="block text-sm font-bold text-slate-800">
                   הערות לטיפול (אופציונלי)
                 </label>
                 <div className="relative">
@@ -1063,6 +1109,7 @@ export const TorModalFlow: React.FC<TorModalFlowProps> = ({
                     <MessageSquare className="w-4 h-4" />
                   </div>
                   <textarea
+                    id="booking-notes"
                     rows={2}
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
@@ -1072,14 +1119,25 @@ export const TorModalFlow: React.FC<TorModalFlowProps> = ({
                 </div>
               </div>
 
+              {/* Privacy notice (V58) */}
+              <p className="text-[11px] leading-relaxed text-slate-500 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                🔒 הפרטים שתזין/י (שם וטלפון) משמשים לקביעת התור ולשליחת תזכורות ב־SMS או
+                בוואטסאפ, וגלויים בשגרה רק לעסק שבו נקבע התור. לעיון, תיקון או מחיקה של
+                הפרטים אפשר לפנות ישירות לעסק.
+              </p>
+
               {/* Submit Button */}
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className="w-full py-3.5 px-4 bg-gradient-to-r from-purple-700 via-purple-600 to-indigo-700 hover:from-purple-800 hover:to-indigo-800 text-white font-black text-base rounded-2xl shadow-lg shadow-purple-500/30 hover:shadow-purple-500/40 transition-all cursor-pointer flex items-center justify-center gap-2 mt-4"
+                aria-busy={isSubmitting}
+                className="w-full min-h-[52px] py-3.5 px-4 bg-gradient-to-r from-purple-700 via-purple-600 to-indigo-700 hover:from-purple-800 hover:to-indigo-800 disabled:opacity-70 disabled:cursor-wait text-white font-black text-base rounded-2xl shadow-lg shadow-purple-500/30 hover:shadow-purple-500/40 transition-all cursor-pointer flex items-center justify-center gap-2 mt-4"
               >
                 {isSubmitting ? (
-                  <span>שומר תור ומאשר...</span>
+                  <>
+                    <Loader2 className="w-5 h-5 animate-spin" aria-hidden="true" />
+                    <span>שומר תור ומאשר…</span>
+                  </>
                 ) : (
                   <>
                     <CheckCircle2 className="w-5 h-5" />
